@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  LuArrowLeft, LuCircleAlert, LuCircleCheck, LuEllipsisVertical, LuInfo, LuTriangleAlert, LuX,
+  LuArrowLeft, LuCircleAlert, LuCircleCheck, LuCircleHelp, LuEllipsisVertical, LuInfo, LuTriangleAlert, LuX,
 } from 'react-icons/lu';
 import { Link, useNavigate } from '../lib/router';
 
@@ -317,7 +317,17 @@ export function Alert({ tone = 'info', title, children, className, action }) {
   );
 }
 
-export function PageHeader({ title, subtitle, back, actions, meta }) {
+/** Small round help button that opens the matching section of the User guide. */
+export function HelpLink({ section, label = 'How this works' }) {
+  const navigate = useNavigate();
+  return (
+    <IconButton icon={LuCircleHelp} label={label} title={label}
+      onClick={() => navigate(`/guide?section=${encodeURIComponent(section)}`)}
+      className="size-7 rounded-full border border-line text-slate-500 hover:text-navy-800" />
+  );
+}
+
+export function PageHeader({ title, subtitle, back, actions, meta, helpSection }) {
   const navigate = useNavigate();
   return (
     <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -331,6 +341,7 @@ export function PageHeader({ title, subtitle, back, actions, meta }) {
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">{title}</h1>
           {meta}
+          {helpSection && <HelpLink section={helpSection} label="Help for this page" />}
         </div>
         {subtitle && <p className="mt-1 text-sm text-slate-500">{subtitle}</p>}
       </div>
@@ -519,38 +530,82 @@ export function ConfirmDialog({ open, onClose, onConfirm, title, children, confi
   );
 }
 
-/** Dropdown for secondary actions. items: [{ label, onClick, icon, danger, hidden, disabled }] */
+/**
+ * Dropdown for secondary actions. items: [{ label, onClick, icon, danger, hidden, disabled }]
+ * The panel is rendered in a portal and positioned from the trigger's rectangle, so it is never
+ * clipped by table/card containers. It opens upward when there is no room below, keeps inside the
+ * viewport horizontally, and scrolls internally if it is taller than the space available.
+ */
 export function Menu({ items, label = 'More actions', align = 'right', trigger }) {
   const [open, setOpen] = useState(false);
-  const ref = useRef(null);
+  const [pos, setPos] = useState(null);
+  const btnRef = useRef(null);
+  const panelRef = useRef(null);
+  const visible = items.filter((i) => i && !i.hidden);
+
+  const place = useCallback(() => {
+    const btn = btnRef.current;
+    if (!btn) return;
+    const r = btn.getBoundingClientRect();
+    const gap = 6, margin = 8, width = 208;
+    const panelH = panelRef.current?.scrollHeight ?? visible.length * 40 + 8;
+    const below = window.innerHeight - r.bottom - gap - margin;
+    const above = r.top - gap - margin;
+    const openUp = below < Math.min(panelH, 240) && above > below;
+    const maxHeight = Math.max(120, openUp ? above : below);
+    let left = align === 'right' ? r.right - width : r.left;
+    left = Math.min(Math.max(margin, left), window.innerWidth - width - margin);
+    const top = openUp ? Math.max(margin, r.top - gap - Math.min(panelH, maxHeight)) : r.bottom + gap;
+    setPos({ top, left, width, maxHeight });
+  }, [align, visible.length]);
+
   useEffect(() => {
     if (!open) return undefined;
-    const close = (e) => { if (!ref.current?.contains(e.target)) setOpen(false); };
-    document.addEventListener('mousedown', close);
-    document.addEventListener('touchstart', close);
-    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('touchstart', close); };
-  }, [open]);
-  const visible = items.filter((i) => i && !i.hidden);
+    place();
+    const onDown = (e) => {
+      if (btnRef.current?.contains(e.target) || panelRef.current?.contains(e.target)) return;
+      setOpen(false);
+    };
+    const onScroll = () => place();
+    const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('touchstart', onDown);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onScroll);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('touchstart', onDown);
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onScroll);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [open, place]);
+
   if (!visible.length) return null;
+  const toggle = (e) => { e.stopPropagation(); setPos(null); setOpen((o) => !o); };
+
   return (
-    <div className="relative" ref={ref}>
+    <div className="relative inline-flex" ref={btnRef}>
       {trigger ? (
-        <span onClick={() => setOpen((o) => !o)}>{trigger}</span>
+        <span onClick={toggle} aria-haspopup="menu" aria-expanded={open}>{trigger}</span>
       ) : (
-        <IconButton icon={LuEllipsisVertical} label={label} onClick={(e) => { e.stopPropagation(); setOpen((o) => !o); }} />
+        <IconButton icon={LuEllipsisVertical} label={label} aria-haspopup="menu" aria-expanded={open} onClick={toggle} />
       )}
-      {open && (
-        <div className={cx('absolute z-30 mt-1 min-w-48 rounded-lg border border-line bg-white py-1 shadow-lg', align === 'right' ? 'right-0' : 'left-0')}>
+      {open && createPortal(
+        <div ref={panelRef} role="menu" style={pos ? { top: pos.top, left: pos.left, width: pos.width, maxHeight: pos.maxHeight } : { visibility: 'hidden', top: 0, left: 0 }}
+          className="fixed z-[60] overflow-y-auto rounded-lg border border-line bg-white py-1 shadow-lg">
           {visible.map((i) => (
-            <button key={i.label} type="button" disabled={i.disabled}
+            <button key={i.label} type="button" role="menuitem" disabled={i.disabled}
               onClick={(e) => { e.stopPropagation(); setOpen(false); i.onClick(); }}
-              className={cx('flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm disabled:opacity-40',
+              className={cx('flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm whitespace-nowrap disabled:opacity-40',
                 i.danger ? 'text-rose-700 hover:bg-rose-50' : 'text-slate-700 hover:bg-surface')}>
-              {i.icon && <i.icon className="size-4 opacity-70" />}
+              {i.icon && <i.icon className="size-4 shrink-0 opacity-70" />}
               {i.label}
             </button>
           ))}
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

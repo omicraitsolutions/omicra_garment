@@ -1,15 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
-import { LuBan, LuPlus, LuTrash2, LuUserCheck } from 'react-icons/lu';
+import { LuBan, LuPlus, LuTrash2, LuTruck, LuUserCheck } from 'react-icons/lu';
 import { gridItems, QtyGrid, RecordSelect } from '../../../components/forms';
+import WhatsAppMenu from '../../../components/WhatsAppMenu';
 import {
   Alert, Badge, Button, Card, ConfirmDialog, DataTable, Drawer, EmptyState, Field, IconButton, Input, NumberInput, Select, Textarea, useToast,
 } from '../../../components/ui';
 import { list, rpc } from '../../../lib/api';
 import { useAuth } from '../../../lib/auth';
-import { date, lotLabel, money, newClientRef, today, toNumber } from '../../../lib/format';
+import { contractorMessages } from '../../../lib/whatsapp';
+import { date, lotLabel, money, newClientRef, qty, today, toNumber } from '../../../lib/format';
 import { useAction } from '../../../lib/hooks';
 import { Link } from '../../../lib/router';
-import { allLots, isWorkable, SizeChips } from './common';
+import { allLots, contactPhone, garmentLabel, isWorkable, LotThumb, LotWithThumb, SizeChips, useContractorContacts } from './common';
+import { AllocateDrawer, ReceiveDrawer } from './drawers';
 
 /** pending allocation per lot_size for one employee */
 function employeePending(detail, employeeId) {
@@ -24,50 +27,14 @@ function employeePending(detail, employeeId) {
   return out;
 }
 
-function AllocateDrawer({ open, onClose, detail, onDone }) {
-  const toast = useToast();
-  const lots = allLots(detail).filter((l) => l.cutting_completed_at && l.available_to_assign > 0);
-  const [employeeId, setEmployeeId] = useState('');
-  const [lotId, setLotId] = useState('');
-  const [values, setValues] = useState({});
-  const [allocDate, setAllocDate] = useState(today());
-  const [notes, setNotes] = useState('');
-  const [ref, setRef] = useState(newClientRef);
-  const [busy, run] = useAction();
-  useEffect(() => { if (open) { setEmployeeId(''); setLotId(lots[0]?.lot_id || ''); setValues({}); setNotes(''); setRef(newClientRef()); } }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
-  const lot = lots.find((l) => l.lot_id === lotId);
-  const rows = (lot?.sizes || []).map((s) => ({ ...s, id: s.lot_size_id, size: s.size_label }));
-  const invalid = rows.some((r) => toNumber(values[r.id]?.quantity) > r.available_to_assign);
-  const submit = () => run(async () => {
-    try {
-      const items = gridItems(values);
-      if (!employeeId || !items.length) throw new Error('Select an employee and enter quantities.');
-      await rpc('create_allocation', { p: { client_ref: ref, employee_id: employeeId, lot_id: lotId, allocation_date: allocDate, notes, items } });
-      toast.success('Work allocated');
-      onDone(); onClose();
-    } catch (e) { toast.error(e); }
+/** Quantities completed by each employee per lot size (all active work entries). */
+function completedBy(detail) {
+  const out = {};
+  detail.work_entries.filter((w) => w.status === 'active').forEach((w) => {
+    out[w.employee_id] = out[w.employee_id] || {};
+    w.items.forEach((i) => { out[w.employee_id][i.lot_size_id] = (out[w.employee_id][i.lot_size_id] || 0) + i.quantity; });
   });
-  return (
-    <Drawer open={open} onClose={onClose} title="Allocate stitching to an employee" subtitle="Optional — completed work can also be recorded directly without an allocation."
-      footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" loading={busy} disabled={invalid} onClick={submit}>Allocate</Button></>}>
-      {lots.length === 0 ? <EmptyState title="Nothing available to allocate">Cut pieces appear here after cutting is complete.</EmptyState> : (
-        <div className="space-y-4">
-          <div className="grid gap-4 sm:grid-cols-3">
-            <Field label="Employee" required><RecordSelect table="employees" build={(q) => q.eq('is_active', true).order('name')} value={employeeId} onChange={setEmployeeId} /></Field>
-            <Field label="Garment" required>
-              <Select value={lotId} onChange={(e) => { setLotId(e.target.value); setValues({}); }}>
-                {lots.map((l) => <option key={l.lot_id} value={l.lot_id}>{lotLabel(l)}</option>)}
-              </Select>
-            </Field>
-            <Field label="Date"><Input type="date" value={allocDate} onChange={(e) => setAllocDate(e.target.value)} /></Field>
-          </div>
-          <QtyGrid rows={rows} values={values} onChange={setValues} info={[{ key: 'available_to_assign', header: 'Available' }]}
-            inputs={[{ key: 'quantity', header: 'Allocate', max: (r) => r.available_to_assign }]} remaining={(r, v) => r.available_to_assign - toNumber(v.quantity)} />
-          <Field label="Note"><Input value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
-        </div>
-      )}
-    </Drawer>
-  );
+  return out;
 }
 
 function WorkEntryDrawer({ open, onClose, detail, onDone }) {
@@ -85,11 +52,20 @@ function WorkEntryDrawer({ open, onClose, detail, onDone }) {
   const [notes, setNotes] = useState('');
   const [ref, setRef] = useState(newClientRef);
   const [busy, run] = useAction();
+  const [newOpen, setNewOpen] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newRate, setNewRate] = useState('');
+  const [newItems, setNewItems] = useState({});
+  const [creating, runCreate] = useAction();
   const fin = can('finance.view');
+
+  // garment types on this order, for building a new combination
+  const garmentTypes = [...new Map(lots.map((l) => [l.garment_type_id, { id: l.garment_type_id, name: l.garment_name }])).values()];
 
   useEffect(() => {
     if (!open) return;
     setEmployeeId(''); setValues({}); setCombos([]); setNotes(''); setOverrides({}); setWorkDate(today()); setRef(newClientRef());
+    setNewOpen(false); setNewName(''); setNewRate(''); setNewItems({});
     list('v_combination_catalog', (q) => q.eq('is_active', true).order('name')).then(setCatalog).catch(() => setCatalog([]));
     if (fin) list('combinations').then((cs) => setComboRates(Object.fromEntries(cs.map((c) => [c.id, c.rate])))).catch(() => {});
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -125,6 +101,20 @@ function WorkEntryDrawer({ open, onClose, detail, onDone }) {
     estimate += Math.max(0, individual) * toNumber(r);
   });
   if (!fin) missingRate = [];
+
+  const createCombination = () => runCreate(async () => {
+    try {
+      const items = Object.entries(newItems).filter(([, q]) => toNumber(q) > 0)
+        .map(([garment_type_id, q]) => ({ garment_type_id, quantity: toNumber(q) }));
+      const r = await rpc('create_combination', { p: { name: newName.trim(), rate: toNumber(newRate), items } });
+      const cs = await list('v_combination_catalog', (q) => q.eq('is_active', true).order('name'));
+      setCatalog(cs);
+      setComboRates((prev) => ({ ...prev, [r.id]: toNumber(newRate) }));
+      setCombos((prev) => [...prev, { key: Math.random(), combination_id: r.id, count: '' }]);
+      setNewOpen(false); setNewName(''); setNewRate(''); setNewItems({});
+      toast.success(`Combination "${r.name}" created and added`);
+    } catch (e) { toast.error(e); }
+  });
 
   const submit = () => run(async () => {
     try {
@@ -164,7 +154,7 @@ function WorkEntryDrawer({ open, onClose, detail, onDone }) {
             if (!rows.some((r) => r.available_to_assign + r.mine > 0) && !rows.some((r) => toNumber(values[r.id]?.quantity))) return null;
             return (
               <div key={l.lot_id}>
-                <p className="mb-2 text-[13px] font-semibold text-slate-800">{lotLabel(l)}</p>
+                <p className="mb-2 flex items-center gap-2 text-[13px] font-semibold text-slate-800"><LotThumb lot={l} />{lotLabel(l)} <span className="font-normal text-slate-500">{garmentLabel(l)}</span></p>
                 <QtyGrid rows={rows} values={values} onChange={setValues}
                   info={[{ key: 'mine', header: 'Allocated to employee' }, { key: 'available_to_assign', header: 'Unassigned' }]}
                   inputs={[{ key: 'quantity', header: 'Completed', max: (r) => r.available_to_assign + r.mine }]} />
@@ -173,15 +163,37 @@ function WorkEntryDrawer({ open, onClose, detail, onDone }) {
           })}
           {employeeId && overMax && <Alert tone="error">Some quantities exceed what is allocated to this employee plus unassigned cut pieces.</Alert>}
 
-          {employeeId && catalog.length > 0 && (
+          {employeeId && (
             <div className="rounded-lg border border-line p-4">
               <div className="mb-2 flex items-center justify-between">
                 <div>
                   <p className="text-[13px] font-semibold text-slate-800">Combinations</p>
                   <p className="text-xs text-slate-500">Optional. Uses only the quantities in this entry; the rest is paid at individual rates.</p>
                 </div>
-                <Button size="sm" icon={LuPlus} onClick={() => setCombos([...combos, { key: Math.random(), combination_id: '', count: '' }])}>Add</Button>
+                <div className="flex gap-2">
+                  <Button size="sm" variant="ghost" onClick={() => setNewOpen(!newOpen)}>{newOpen ? 'Hide new combination' : 'New combination'}</Button>
+                  {catalog.length > 0 && <Button size="sm" icon={LuPlus} onClick={() => setCombos([...combos, { key: Math.random(), combination_id: '', count: '' }])}>Add</Button>}
+                </div>
               </div>
+              {newOpen && (
+                <div className="mb-3 space-y-3 rounded-md bg-surface p-3">
+                  <p className="text-xs text-slate-600">Create a combination that is not in the list yet. It is saved for future work as well.</p>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <Field label="Name" required className="sm:col-span-2"><Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="e.g. Shirt + trouser set" /></Field>
+                    <Field label="Rate per set" required><NumberInput value={newRate} onChange={setNewRate} /></Field>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    {garmentTypes.map((g) => (
+                      <Field key={g.id} label={`${g.name} per set`}>
+                        <NumberInput integer value={newItems[g.id] ?? ''} onChange={(v) => setNewItems({ ...newItems, [g.id]: v })} />
+                      </Field>
+                    ))}
+                  </div>
+                  <div className="flex justify-end">
+                    <Button size="sm" variant="primary" loading={creating} disabled={!newName.trim() || toNumber(newRate) < 0 || !Object.values(newItems).some((q) => toNumber(q) > 0)} onClick={createCombination}>Save combination</Button>
+                  </div>
+                </div>
+              )}
               {combos.map((c) => (
                 <div key={c.key} className="mt-2 flex items-end gap-2">
                   <Field label="Combination" className="flex-1">
@@ -232,27 +244,54 @@ function WorkEntryDrawer({ open, onClose, detail, onDone }) {
 }
 
 export default function Stitching({ detail, refresh }) {
-  const { can } = useAuth();
+  const { can, settings } = useAuth();
   const toast = useToast();
+  const contacts = useContractorContacts();
   const lots = allLots(detail);
   const workable = isWorkable(detail) && can('production.record');
   const [drawer, setDrawer] = useState(null);
+  const [receive, setReceive] = useState(null);
   const [cancelAlloc, setCancelAlloc] = useState(null);
   const [voidEntry, setVoidEntry] = useState(null);
   const fin = can('finance.view');
   const lotById = Object.fromEntries(lots.map((l) => [l.lot_id, l]));
+  const done = completedBy(detail);
+
+  // Section B: entries recorded without any allocation to that employee for the same pieces.
+  const allocatedSizes = {};
+  detail.allocations.filter((a) => a.status === 'active').forEach((a) => {
+    allocatedSizes[a.employee_id] = allocatedSizes[a.employee_id] || new Set();
+    a.items.forEach((i) => allocatedSizes[a.employee_id].add(i.lot_size_id));
+  });
+  const directEntries = detail.work_entries.filter((w) => !w.items.some((i) => allocatedSizes[w.employee_id]?.has(i.lot_size_id)));
+  const allocatedEntries = detail.work_entries.filter((w) => !directEntries.includes(w));
+
+  // Section A: one row per challan, grouped by contractor.
+  const challans = [...detail.distributions].sort((a, b) => a.contractor_name.localeCompare(b.contractor_name) || a.challan_no.localeCompare(b.challan_no));
+
+  const challanOptions = (d) => {
+    const opts = [];
+    const business = settings?.business_name;
+    if (d.received_qty > 0) {
+      opts.push({ label: 'Work received', text: contractorMessages.workReceived({ contractor: d.contractor_name, challanNo: d.challan_no, received: d.received_qty, pending: d.pending_qty, business }) });
+    }
+    if (d.received_qty > 0 && d.pending_qty === 0) {
+      opts.push({ label: 'Thank you', text: contractorMessages.completed({ contractor: d.contractor_name, orderNo: detail.order.order_no, business }) });
+    }
+    return opts;
+  };
 
   return (
     <div className="space-y-4">
       <Card title="Stitching summary" padded={false}
         actions={workable && (
           <>
-            <Button size="sm" onClick={() => setDrawer('allocate')}>Allocate (optional)</Button>
+            <Button size="sm" onClick={() => setDrawer('allocate')}>Allocate to employee</Button>
             <Button size="sm" variant="primary" icon={LuUserCheck} onClick={() => setDrawer('work')}>Record completed work</Button>
           </>
         )}>
         <DataTable rowKey="lot_id" rows={lots} columns={[
-          { key: 'garment', header: 'Garment', render: (l) => <span className="font-medium">{lotLabel(l)}</span> },
+          { key: 'garment', header: 'Garment', render: (l) => <LotWithThumb lot={l}><span className="font-medium">{lotLabel(l)}</span> <span className="text-xs text-slate-500">{garmentLabel(l)}</span></LotWithThumb> },
           { key: 'cut_qty', header: 'Cut', align: 'right' },
           { key: 'available_to_assign', header: 'Unassigned', align: 'right' },
           { key: 'contractor_received', header: 'From contractors', align: 'right' },
@@ -263,9 +302,63 @@ export default function Stitching({ detail, refresh }) {
         ]} />
       </Card>
 
-      <Card title="In-house work entries" subtitle="Each entry is an independent payable batch" padded={false}>
-        <DataTable rows={detail.work_entries} empty="No in-house work recorded for this order" columns={[
-          { key: 'entry_no', header: 'Entry', render: (w) => <span className="font-medium">{w.entry_no}{w.status === 'void' && <Badge tone="red" className="ml-2">Void</Badge>}</span> },
+      {/* A. Contractor work */}
+      <Card title="A. Contractor work" subtitle="Stitching sent out on challans. Record returned garments with Receive work." padded={false}>
+        <DataTable rows={challans} empty="No work has been sent to contractors yet" columns={[
+          { key: 'contractor_name', header: 'Contractor', render: (d) => <Link to={`/contractors/${d.contractor_id}`} className="font-medium hover:underline">{d.contractor_name}</Link> },
+          { key: 'challan_no', header: 'Challan', render: (d) => (
+            <span>{d.challan_no}{d.status === 'void' && <Badge tone="red" className="ml-2">Cancelled</Badge>}</span>
+          ) },
+          { key: 'garment', header: 'Garment', render: (d) => <LotWithThumb lot={lotById[d.lot_id]} className="text-[13px]">{garmentLabel(lotById[d.lot_id]) || d.garment_name}</LotWithThumb> },
+          { key: 'issued_qty', header: 'Assigned', align: 'right' },
+          { key: 'received_qty', header: 'Received', align: 'right' },
+          { key: 'shortfall_qty', header: 'Short / lost', align: 'right' },
+          { key: 'pending_qty', header: 'Pending', align: 'right', render: (d) => <b className={d.pending_qty ? 'text-amber-700' : ''}>{d.pending_qty}</b> },
+          { key: 'status', header: 'Status', render: (d) => (
+            d.status === 'void' ? <Badge tone="gray">Cancelled</Badge>
+              : d.pending_qty === 0 ? <Badge tone="green">Complete</Badge>
+                : d.received_qty > 0 ? <Badge tone="blue">Partly received</Badge> : <Badge tone="amber">With contractor</Badge>
+          ) },
+          { key: 'actions', header: '', align: 'right', render: (d) => (
+            <div className="flex justify-end gap-1.5">
+              {workable && d.status === 'active' && d.pending_qty > 0 && <Button size="sm" icon={LuTruck} onClick={() => setReceive(d)}>Receive work</Button>}
+              {challanOptions(d).length > 0 && (
+                <WhatsAppMenu phone={contactPhone(contacts, d.contractor_id)} options={challanOptions(d)} label="WhatsApp" />
+              )}
+            </div>
+          ) },
+        ].filter(Boolean)} />
+      </Card>
+
+      {/* B. Allocated work */}
+      <Card title="B. Allocated work" subtitle="Pieces given to in-house employees, and how many they have completed" padded={false}>
+        <DataTable rows={detail.allocations} empty="No work allocated to employees for this order" columns={[
+          { key: 'employee_name', header: 'Employee', render: (a) => <Link to={`/employees/${a.employee_id}`} className="font-medium hover:underline">{a.employee_name}</Link> },
+          { key: 'lot', header: 'Garment', render: (a) => <LotWithThumb lot={lotById[a.lot_id]} className="text-[13px]">{lotLabel(lotById[a.lot_id])} <span className="text-slate-500">{garmentLabel(lotById[a.lot_id])}</span></LotWithThumb> },
+          { key: 'allocation_date', header: 'Allocated on', render: (a) => date(a.allocation_date) },
+          { key: 'items', header: 'Sizes allocated', render: (a) => <SizeChips items={a.items} /> },
+          { key: 'allocated', header: 'Allocated', align: 'right', render: (a) => a.items.reduce((s, i) => s + i.quantity, 0) },
+          { key: 'completed', header: 'Completed', align: 'right', render: (a) => (
+            a.items.reduce((s, i) => s + Math.min(i.quantity, done[a.employee_id]?.[i.lot_size_id] || 0), 0)
+          ) },
+          { key: 'pending', header: 'Pending', align: 'right', render: (a) => {
+            const p = a.items.reduce((s, i) => s + Math.max(0, i.quantity - (done[a.employee_id]?.[i.lot_size_id] || 0)), 0);
+            return <b className={p ? 'text-amber-700' : 'text-emerald-700'}>{a.status === 'active' ? p : '—'}</b>;
+          } },
+          { key: 'status', header: 'Status', render: (a) => (a.status === 'active' ? <Badge tone="blue">Active</Badge> : <Badge tone="gray">Released</Badge>) },
+          { key: 'x', header: '', align: 'right', render: (a) => workable && a.status === 'active' && <Button size="sm" variant="ghost" onClick={() => setCancelAlloc(a)}>Release remaining</Button> },
+        ]} />
+        {allocatedEntries.length > 0 && (
+          <div className="border-t border-line px-4 py-3 text-xs text-slate-500">
+            {allocatedEntries.length} in-house work {allocatedEntries.length === 1 ? 'entry was' : 'entries were'} recorded against allocations and are counted in the completed figures above.
+          </div>
+        )}
+      </Card>
+
+      {/* C. In-house work recorded directly */}
+      <Card title="C. In-house work recorded directly" subtitle="Completed work entered without an allocation. Each entry is a separate payable batch." padded={false}>
+        <DataTable rows={directEntries} empty="No work recorded directly" columns={[
+          { key: 'entry_no', header: 'Entry', render: (w) => <span className="font-medium">{w.entry_no}{w.status === 'void' && <Badge tone="red" className="ml-2">Cancelled</Badge>}</span> },
           { key: 'work_date', header: 'Date', render: (w) => date(w.work_date) },
           { key: 'employee_name', header: 'Employee', render: (w) => <Link to={`/employees/${w.employee_id}`} className="hover:underline">{w.employee_name}</Link> },
           { key: 'garment_summary', header: 'Garments', render: (w) => <span className="text-[13px]">{w.garment_summary}</span> },
@@ -274,31 +367,21 @@ export default function Stitching({ detail, refresh }) {
           fin && { key: 'total_amount', header: 'Amount', align: 'right', render: (w) => money(w.total_amount) },
           fin && { key: 'is_paid', header: 'Payment', render: (w) => (w.status === 'void' ? '—' : w.is_paid ? <Badge tone="green">Paid</Badge> : <Badge tone="amber">Unpaid</Badge>) },
           { key: 'a', header: '', align: 'right', render: (w) => workable && w.status === 'active' && !w.is_paid && (
-            <Button size="sm" variant="ghost" icon={LuBan} onClick={() => setVoidEntry(w)}>Void</Button>
+            <Button size="sm" variant="ghost" icon={LuBan} onClick={() => setVoidEntry(w)}>Cancel</Button>
           ) },
         ].filter(Boolean)} />
       </Card>
 
-      <Card title="Allocations" subtitle="Optional planning of in-house work" padded={false}>
-        <DataTable rows={detail.allocations} empty="No allocations — completed work can be recorded directly" columns={[
-          { key: 'allocation_date', header: 'Date', render: (a) => date(a.allocation_date) },
-          { key: 'employee_name', header: 'Employee' },
-          { key: 'lot', header: 'Garment', render: (a) => lotLabel(lotById[a.lot_id]) },
-          { key: 'items', header: 'Allocated', render: (a) => <SizeChips items={a.items} /> },
-          { key: 'status', header: 'Status', render: (a) => (a.status === 'active' ? <Badge tone="blue">Active</Badge> : <Badge tone="gray">Cancelled</Badge>) },
-          { key: 'x', header: '', align: 'right', render: (a) => workable && a.status === 'active' && <Button size="sm" variant="ghost" onClick={() => setCancelAlloc(a)}>Release remaining</Button> },
-        ]} />
-      </Card>
-
       <AllocateDrawer open={drawer === 'allocate'} onClose={() => setDrawer(null)} detail={detail} onDone={refresh} />
       <WorkEntryDrawer open={drawer === 'work'} onClose={() => setDrawer(null)} detail={detail} onDone={refresh} />
+      <ReceiveDrawer open={Boolean(receive)} onClose={() => setReceive(null)} dist={receive} detail={detail} onDone={refresh} />
       <ConfirmDialog open={Boolean(cancelAlloc)} onClose={() => setCancelAlloc(null)} title="Release allocation" reason confirmLabel="Release"
         onConfirm={async (r) => { await rpc('cancel_allocation', { p_allocation_id: cancelAlloc.id, p_reason: r }); toast.success('Unreceived pieces released'); refresh(); }}>
         <p>Pieces already received from this employee are kept. Pieces not yet received become available to assign again.</p>
       </ConfirmDialog>
-      <ConfirmDialog open={Boolean(voidEntry)} onClose={() => setVoidEntry(null)} title={`Void work entry ${voidEntry?.entry_no}?`} danger reason confirmLabel="Void entry"
-        onConfirm={async (r) => { await rpc('void_work_entry', { p_entry_id: voidEntry.id, p_reason: r }); toast.success('Work entry voided'); refresh(); }}>
-        <p>Only unpaid entries can be voided, and only if these garments have not gone through QC yet. The entry stays in history.</p>
+      <ConfirmDialog open={Boolean(voidEntry)} onClose={() => setVoidEntry(null)} title={`Cancel work entry ${voidEntry?.entry_no}?`} danger reason confirmLabel="Cancel entry"
+        onConfirm={async (r) => { await rpc('void_work_entry', { p_entry_id: voidEntry.id, p_reason: r }); toast.success('Work entry cancelled'); refresh(); }}>
+        <p>Only unpaid entries can be cancelled, and only if these garments have not gone through QC yet. The entry stays in history.</p>
       </ConfirmDialog>
     </div>
   );

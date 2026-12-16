@@ -21,6 +21,7 @@ import FabricDetail from './pages/inventory/FabricDetail';
 import FinanceHome from './pages/finance/FinanceHome';
 import Reports from './pages/reports/Reports';
 import SetupHome from './pages/setup/SetupHome';
+import UserGuide from './pages/guide/UserGuide';
 
 class ErrorBoundary extends Component {
   constructor(props) {
@@ -60,6 +61,7 @@ function AuthedApp() {
 
   const routes = [
     { path: '/', render: () => <Dashboard /> },
+    { path: '/guide', render: () => <UserGuide /> },
     { path: '/orders', render: () => <OrdersList /> },
     { path: '/orders/new', render: () => gate('orders.create', <OrderForm />) },
     { path: '/orders/:id/edit', render: ({ id }) => gate('orders.create', <OrderForm orderId={id} />) },

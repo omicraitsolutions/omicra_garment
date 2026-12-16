@@ -84,7 +84,7 @@ export default function ProductionBoard() {
   const term = useDebounced(search).trim();
   return (
     <>
-      <PageHeader title="Production" subtitle="Garment-wise progress across all active orders. Open a row to do the work in the order." />
+      <PageHeader title="Production" helpSection="production" subtitle="Garment-wise progress across all active orders. Open a row to do the work in the order." />
       <Tabs className="mb-4" value={view} onChange={setView} tabs={[
         { value: 'garments', label: 'Garment progress' },
         { value: 'contractors', label: 'With contractors' },

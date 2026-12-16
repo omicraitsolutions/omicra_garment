@@ -1,8 +1,38 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { LuDownload, LuPrinter } from 'react-icons/lu';
+import GarmentImage from '../../../components/GarmentImage';
 import { Badge, Button, StageBadge, useToast } from '../../../components/ui';
+import { list } from '../../../lib/api';
+import { useLoad } from '../../../lib/hooks';
 import { outputPdf } from '../../../lib/documents';
 import { lotLabel } from '../../../lib/format';
+
+/** Contractor / branch contact details by id (for WhatsApp messages). */
+export function useContractorContacts() {
+  const { data } = useLoad(() => list('contractors', (q) => q, 'id, name, phone, contact_person'), []);
+  return useMemo(() => Object.fromEntries((data || []).map((c) => [c.id, c])), [data]);
+}
+
+/** Phone of a contractor from the loaded contacts (undefined while loading). */
+export function contactPhone(contacts, id) {
+  return contacts?.[id]?.phone;
+}
+
+/** "Shirt · Polo · White" — garment name with its style and colour, when set. */
+export function garmentLabel(lot) {
+  return [lot?.garment_name, lot?.garment?.style, lot?.garment?.colour].filter(Boolean).join(' · ');
+}
+
+/** Whole days until the order deadline, or null when there is none. */
+export function daysToDeadline(detail) {
+  const t = detail.order.target_date;
+  if (!t) return null;
+  const [y, m, d] = t.split('-').map(Number);
+  const target = new Date(y, m - 1, d);
+  const now = new Date();
+  now.setHours(0, 0, 0, 0);
+  return Math.round((target - now) / 86400000);
+}
 
 export function allLots(detail) {
   return detail.garments.flatMap((g) => g.lots.map((l) => ({ ...l, garment: g })));
@@ -12,10 +42,26 @@ export function isWorkable(detail) {
   return ['open', 'in_production'].includes(detail.order.status);
 }
 
+/** Small clickable garment image for a lot (style image, else garment type image, else a placeholder). */
+export function LotThumb({ lot, className = 'size-8' }) {
+  return <GarmentImage path={lot?.garment?.image_path} title={garmentLabel(lot)} className={className} />;
+}
+
+/** Lot label with its thumbnail in front, for table cells and list rows. */
+export function LotWithThumb({ lot, children, className = '' }) {
+  return (
+    <span className={`inline-flex items-center gap-2 ${className}`}>
+      <LotThumb lot={lot} />
+      <span>{children}</span>
+    </span>
+  );
+}
+
 export function LotTitle({ lot, right }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap items-center gap-2">
+        <LotThumb lot={lot} className="size-9" />
         <h3 className="text-[15px] font-semibold text-slate-900">{lotLabel(lot)}</h3>
         {lot.garment_description && <span className="text-sm text-slate-500">{lot.garment_description}</span>}
         {lot.lot_kind === 'additional' && <Badge tone="violet">Additional quantity</Badge>}

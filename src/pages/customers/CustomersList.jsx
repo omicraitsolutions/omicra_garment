@@ -34,7 +34,7 @@ export default function CustomersList() {
 
   return (
     <>
-      <PageHeader title="Customers" subtitle="Customer details, orders and balances"
+      <PageHeader title="Customers" helpSection="customers" subtitle="Customer details, orders and balances"
         actions={can('orders.create') && <Button variant="primary" icon={LuPlus} onClick={() => setOpen(true)}>New customer</Button>} />
       <Toolbar>
         <SearchInput value={search} onChange={setSearch} placeholder="Search name, phone, city…" className="sm:w-80" />

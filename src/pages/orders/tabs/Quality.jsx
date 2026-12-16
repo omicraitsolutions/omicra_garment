@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { LuClipboardList, LuRotateCcw } from 'react-icons/lu';
+import { LuClipboardList, LuRotateCcw, LuTriangleAlert } from 'react-icons/lu';
 import { QtyGrid } from '../../../components/forms';
 import {
   Alert, Badge, Button, Card, Checkbox, DataTable, Drawer, EmptyState, Field, Input, Textarea, useToast,
@@ -8,7 +8,7 @@ import { rpc } from '../../../lib/api';
 import { useAuth } from '../../../lib/auth';
 import { date, lotLabel, newClientRef, today, toNumber } from '../../../lib/format';
 import { useAction } from '../../../lib/hooks';
-import { allLots, isWorkable, LotTitle } from './common';
+import { allLots, garmentLabel, isWorkable, LotTitle, LotWithThumb } from './common';
 
 const n = toNumber;
 
@@ -139,13 +139,17 @@ export default function Quality({ detail, refresh }) {
   const [rework, setRework] = useState(null);
   const lotById = Object.fromEntries(lots.map((l) => [l.lot_id, l]));
   const reworkLots = lots.filter((l) => l.in_rework + l.rework_awaiting_qc > 0);
+  // One row per lot size that lost pieces. Cut write-offs come from Cutting, short/lost from contractor receipts.
+  const shortages = lots.flatMap((l) => l.sizes
+    .filter((s) => Number(s.cut_writeoff) > 0 || Number(s.contractor_shortfall) > 0)
+    .map((s) => ({ ...s, id: s.lot_size_id, lot: l, cut_writeoff: Number(s.cut_writeoff) || 0, contractor_shortfall: Number(s.contractor_shortfall) || 0 })));
 
   return (
     <div className="space-y-4">
       <Card title="Rework list" subtitle="Garments sent for rework and returned rework waiting for QC" padded={false}>
         {reworkLots.length === 0 ? <EmptyState compact icon={LuRotateCcw} title="Nothing in rework" /> : (
           <DataTable rowKey="lot_id" rows={reworkLots} columns={[
-            { key: 'g', header: 'Garment', render: (l) => <span className="font-medium">{lotLabel(l)}</span> },
+            { key: 'g', header: 'Garment', render: (l) => <LotWithThumb lot={l}><span className="font-medium">{lotLabel(l)}</span></LotWithThumb> },
             { key: 'in_rework', header: 'In rework', align: 'right', render: (l) => <b>{l.in_rework}</b> },
             { key: 'sizes', header: 'Sizes in rework', render: (l) => <span className="text-xs text-slate-600">{l.sizes.filter((s) => s.in_rework).map((s) => `${s.size_label} ${s.in_rework}`).join(' · ') || '—'}</span> },
             { key: 'rework_awaiting_qc', header: 'Returned, awaiting QC', align: 'right' },
@@ -178,7 +182,7 @@ export default function Quality({ detail, refresh }) {
       <Card title="QC history" padded={false}>
         <DataTable rows={[...detail.qc_checks].reverse()} empty="No QC recorded yet" columns={[
           { key: 'check_date', header: 'Date', render: (q) => date(q.check_date) },
-          { key: 'lot', header: 'Garment', render: (q) => lotLabel(lotById[q.lot_id]) },
+          { key: 'lot', header: 'Garment', render: (q) => <LotWithThumb lot={lotById[q.lot_id]}>{lotLabel(lotById[q.lot_id])}</LotWithThumb> },
           { key: 'stage', header: 'Type', render: (q) => (q.stage === 'rework' ? <Badge tone="violet">Re-inspection</Badge> : <Badge>First check</Badge>) },
           { key: 'items', header: 'Size: checked → accepted / rework / rejected', render: (q) => (
             <span className="text-xs text-slate-600">{q.items.map((i) => `${i.size_label}: ${i.checked} → ${i.accepted}/${i.rework}/${i.rejected}`).join(' · ')}</span>
@@ -192,12 +196,24 @@ export default function Quality({ detail, refresh }) {
         <Card title="Rework returns" padded={false}>
           <DataTable rows={[...detail.rework_returns].reverse()} columns={[
             { key: 'return_date', header: 'Date', render: (r) => date(r.return_date) },
-            { key: 'lot', header: 'Garment', render: (r) => lotLabel(lotById[r.lot_id]) },
+            { key: 'lot', header: 'Garment', render: (r) => <LotWithThumb lot={lotById[r.lot_id]}>{lotLabel(lotById[r.lot_id])}</LotWithThumb> },
             { key: 'items', header: 'Returned', render: (r) => r.items.map((i) => `${i.size_label} ${i.quantity}`).join(' · ') },
             { key: 'notes', header: 'Notes', render: (r) => r.notes || '—' },
           ]} />
         </Card>
       )}
+
+      <Card title="Shortages" subtitle="Pieces lost before QC: cut write-offs in Cutting, and pieces short or lost at contractors. These reduce what can be delivered." padded={false}>
+        {shortages.length === 0 ? <EmptyState compact icon={LuTriangleAlert} title="No shortages recorded" /> : (
+          <DataTable rows={shortages} columns={[
+            { key: 'garment', header: 'Garment', render: (r) => <LotWithThumb lot={r.lot}><span className="font-medium">{lotLabel(r.lot)}</span> <span className="text-xs text-slate-500">{garmentLabel(r.lot)}</span></LotWithThumb> },
+            { key: 'size_label', header: 'Size', render: (r) => <b>{r.size_label}</b> },
+            { key: 'cut_writeoff', header: 'Cut write-off', align: 'right' },
+            { key: 'contractor_shortfall', header: 'Short / lost at contractors', align: 'right' },
+            { key: 'total', header: 'Total lost', align: 'right', render: (r) => <b className="text-rose-700">{r.cut_writeoff + r.contractor_shortfall}</b> },
+          ]} />
+        )}
+      </Card>
 
       <QcDrawer open={Boolean(qc)} onClose={() => setQc(null)} lot={qc?.lot} stage={qc?.stage} onDone={refresh} />
       <ReworkReturnDrawer open={Boolean(rework)} onClose={() => setRework(null)} lot={rework} onDone={refresh} />

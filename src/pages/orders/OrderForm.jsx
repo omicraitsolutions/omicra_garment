@@ -1,39 +1,55 @@
 import { useEffect, useMemo, useState } from 'react';
-import { LuCheck, LuPlus, LuTrash2, LuTriangleAlert } from 'react-icons/lu';
+import GarmentImage, { pickGarmentImage } from '../../components/GarmentImage';
+import { LuCheck, LuPlus, LuQrCode, LuTrash2, LuTriangleAlert } from 'react-icons/lu';
+import DateInput from '../../components/DateInput';
 import { CUSTOMER_FIELDS, FABRIC_FIELDS, RecordFormModal } from '../../components/EntityForms';
-import { PaymentMethodSelect } from '../../components/forms';
+import { PaymentMethodSelect, usePaymentMethods } from '../../components/forms';
+import { BankDetails, UpiQr } from '../../components/payments';
 import {
   Alert, Badge, Button, Card, cx, ErrorState, Field, IconButton, Input, NumberInput, PageHeader, PageLoader, Select, Textarea, useToast,
 } from '../../components/ui';
 import { list, rpc } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
+import { customerReceiptPdf } from '../../lib/documents';
 import { addDays, date, money, newClientRef, qty, toNumber, today } from '../../lib/format';
 import { useAction, useLoad } from '../../lib/hooks';
 import { useNavigate } from '../../lib/router';
+import { PdfButtons } from './tabs/common';
 
 let keySeq = 0;
 const k = () => `k${(keySeq += 1)}`;
 
 async function loadMasters() {
-  const [customers, garmentTypes, charts, sizes, links, fabrics] = await Promise.all([
+  const [customers, garmentTypes, charts, sizes, links, fabrics, styles, colours, fabricDefaults] = await Promise.all([
     list('customers', (q) => q.eq('is_active', true).order('name')),
     list('garment_types', (q) => q.eq('is_active', true).order('sort_order').order('name')),
     list('size_charts', (q) => q.eq('is_active', true).order('name')),
     list('size_chart_sizes', (q) => q.order('sort_order')),
     list('garment_type_size_charts'),
     list('v_fabric_stock', (q) => q.eq('is_active', true).order('name')),
+    list('garment_type_styles', (q) => q.eq('is_active', true).order('sort_order').order('name')),
+    list('garment_type_colours', (q) => q.eq('is_active', true).order('sort_order').order('name')),
+    list('garment_type_fabric_defaults'),
   ]);
   const chartSizes = {};
   sizes.forEach((s) => { (chartSizes[s.size_chart_id] ||= []).push(s.label); });
-  return { customers, garmentTypes, charts, chartSizes, links, fabrics };
+  return { customers, garmentTypes, charts, chartSizes, links, fabrics, styles, colours, fabricDefaults };
 }
 
 function emptyGarment() {
-  return { key: k(), garment_type_id: '', size_chart_id: '', description: '', unit_price: '', sizes: [], fabrics: [] };
+  return { key: k(), garment_type_id: '', style: '', colour: '', size_chart_id: '', description: '', unit_price: '', sizes: [], fabrics: [] };
 }
 
-function fromDetail(detail) {
+/* Builds the edit form. get_order_detail has no style/colour per garment, so those come from
+   order_garments (lines, matched by order_garment id) and charges from order_charges. */
+function fromDetail(detail, { charges: chargeRows = [], lines = [] }) {
   const o = detail.order;
+  const lineById = Object.fromEntries(lines.map((l) => [l.id, l]));
+  const charges = chargeRows.length
+    ? chargeRows.map((c) => ({ key: k(), amount: String(c.amount), note: c.note || '' }))
+    : (toNumber(detail.financials?.charges_amount) > 0
+      ? [{ key: k(), amount: String(detail.financials.charges_amount), note: detail.financials.charges_note || '' }]
+      : []);
   return {
     customer_id: o.customer_id,
     order_date: o.order_date,
@@ -41,13 +57,14 @@ function fromDetail(detail) {
     target_date: o.target_date || '',
     remarks: o.remarks || '',
     discount_amount: detail.financials?.discount_amount ?? '',
-    charges_amount: detail.financials?.charges_amount ?? '',
-    charges_note: detail.financials?.charges_note || '',
+    charges,
     garments: detail.garments.map((g) => {
       const lot = g.lots.find((l) => l.lot_no === 1);
       return {
         key: k(),
         garment_type_id: g.garment_type_id,
+        style: lineById[g.id]?.style || '',
+        colour: lineById[g.id]?.colour || '',
         size_chart_id: g.size_chart_id || '',
         description: g.description || '',
         unit_price: lot?.unit_price ?? '',
@@ -66,6 +83,19 @@ const fabricEstimate = (g, f) => g.sizes.reduce((s, x) => {
   const c = f.consumptions[x.label];
   return s + toNumber(x.quantity) * toNumber(c === undefined || c === '' ? f.default_consumption : c);
 }, 0);
+
+/* Options for a select; keeps the saved value visible even if it was later removed from Setup. */
+const withCurrent = (opts, cur) => (cur && !opts.some((o) => o.name === cur) ? [...opts, { id: `cur-${cur}`, name: cur }] : opts);
+
+/* Receipt for the advance payment taken with the order. */
+function AdvanceReceipt({ orderId }) {
+  const { settings } = useAuth();
+  const payment = useLoad(() => list('v_customer_payments', (q) => q.eq('order_id', orderId).eq('kind', 'advance').order('created_at')), [orderId]);
+  if (payment.error) return <Alert tone="error">{payment.error.message}</Alert>;
+  const p = payment.data?.[0];
+  if (!p) return <span className="text-sm text-slate-500">Preparing receipt…</span>;
+  return <PdfButtons label="Download advance receipt" filename={`${p.receipt_no}.pdf`} build={() => customerReceiptPdf(settings, p)} />;
+}
 
 /* ------------------------------------------------------------------ */
 function StepNav({ steps, step, setStep, canGo }) {
@@ -126,12 +156,17 @@ function SizesEditor({ garment, chartSizes, onChange, disabled }) {
 /* ------------------------------------------------------------------ */
 export default function OrderForm({ orderId }) {
   const editing = Boolean(orderId);
-  const { can } = useAuth();
+  const { can, settings } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
   const showPricing = can('finance.view');
   const masters = useLoad(loadMasters, []);
   const detail = useLoad(() => (orderId ? rpc('get_order_detail', { p_order_id: orderId }) : Promise.resolve(null)), [orderId]);
+  const extra = useLoad(async () => (orderId ? {
+    charges: await list('order_charges', (q) => q.eq('order_id', orderId).order('created_at')),
+    lines: await list('order_garments', (q) => q.eq('order_id', orderId).order('sort_order'), 'id, style, colour'),
+  } : { charges: [], lines: [] }), [orderId]);
+  const methods = usePaymentMethods();
 
   const [form, setForm] = useState(null);
   const [step, setStep] = useState(0);
@@ -142,33 +177,39 @@ export default function OrderForm({ orderId }) {
   const [newFabricFor, setNewFabricFor] = useState(null);
   const [fabrics, setFabrics] = useState([]);
   const [customers, setCustomers] = useState([]);
+  const [showQr, setShowQr] = useState(false);
+  const [created, setCreated] = useState(null);
 
   const started = Boolean(detail.data?.order?.production_started_at);
+  // Saving garments without their style/colour rows would silently clear them, so block that case.
+  const styleGap = editing && Boolean(detail.data && extra.data)
+    && detail.data.garments.some((g) => !extra.data.lines.some((l) => l.id === g.id));
 
   useEffect(() => {
     if (!masters.data) return;
     setFabrics(masters.data.fabrics);
     setCustomers(masters.data.customers);
     if (editing) {
-      if (detail.data) setForm(fromDetail(detail.data));
+      if (detail.data && extra.data) setForm(fromDetail(detail.data, extra.data));
     } else if (!form) {
       setForm({
         customer_id: '', order_date: today(), production_start_date: today(), target_date: addDays(today(), 21), remarks: '',
-        garments: [emptyGarment()], discount_amount: '', charges_amount: '', charges_note: '',
+        garments: [emptyGarment()], discount_amount: '', charges: [],
         advance: { amount: '', method_id: '', reference: '' },
       });
     }
-  }, [masters.data, detail.data]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [masters.data, detail.data, extra.data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const m = masters.data;
   const steps = ['Customer & dates', 'Garments & sizes', 'Fabric', ...(showPricing ? [editing ? 'Pricing' : 'Pricing & payment'] : []), 'Review'];
   const stepName = steps[step];
 
   const totals = useMemo(() => {
-    if (!form) return { subtotal: 0, total: 0, outstanding: 0 };
+    if (!form) return { subtotal: 0, charges: 0, total: 0, outstanding: 0 };
     const subtotal = form.garments.reduce((s, g) => s + garmentTotal(g) * toNumber(g.unit_price), 0);
-    const total = subtotal - toNumber(form.discount_amount) + toNumber(form.charges_amount);
-    return { subtotal, total, outstanding: total - toNumber(form.advance?.amount) };
+    const charges = form.charges.reduce((s, c) => s + toNumber(c.amount), 0);
+    const total = subtotal - toNumber(form.discount_amount) + charges;
+    return { subtotal, charges, total, outstanding: total - toNumber(form.advance?.amount) };
   }, [form]);
 
   // business fabric requirement vs stock (all garments together)
@@ -180,12 +221,37 @@ export default function OrderForm({ orderId }) {
     return need;
   }, [form]);
 
-  if (masters.error || detail.error) return <ErrorState error={masters.error || detail.error} onRetry={() => { masters.reload(); detail.reload(); }} />;
+  if (masters.error || detail.error || extra.error) {
+    return <ErrorState error={masters.error || detail.error || extra.error} onRetry={() => { masters.reload(); detail.reload(); extra.reload(); }} />;
+  }
   if (!form || !m) return <PageLoader />;
+
+  if (created) {
+    return (
+      <div className="mx-auto max-w-xl">
+        <PageHeader title={`Order ${created.order_no} created`} subtitle="Next steps" />
+        <Card>
+          <div className="space-y-4">
+            <p className="text-sm text-slate-600">
+              {created.advance ? 'The order and advance payment are saved. You can give the customer the advance receipt now.' : 'The order is saved. No advance payment was recorded.'}
+            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              {created.advance && <AdvanceReceipt orderId={created.id} />}
+              <Button variant="primary" onClick={() => navigate(`/orders/${created.id}`, { replace: true })}>Open order</Button>
+            </div>
+          </div>
+        </Card>
+      </div>
+    );
+  }
 
   const setF = (patch) => setForm((f) => ({ ...f, ...patch }));
   const setGarment = (key, g) => setForm((f) => ({ ...f, garments: f.garments.map((x) => (x.key === key ? g : x)) }));
+  const setCharge = (key, patch) => setF({ charges: form.charges.map((c) => (c.key === key ? { ...c, ...patch } : c)) });
   const gtName = (id) => m.garmentTypes.find((g) => g.id === id)?.name || 'Garment';
+  const gtOf = (id) => m.garmentTypes.find((g) => g.id === id);
+  const stylesFor = (gtId) => m.styles.filter((s) => s.garment_type_id === gtId);
+  const coloursFor = (gtId) => m.colours.filter((c) => c.garment_type_id === gtId);
   const chartsFor = (gtId) => {
     const assigned = m.links.filter((l) => l.garment_type_id === gtId).map((l) => l.size_chart_id);
     return assigned.length ? m.charts.filter((c) => assigned.includes(c.id)) : m.charts;
@@ -199,9 +265,21 @@ export default function OrderForm({ orderId }) {
   const chooseType = (g, gtId) => {
     const gt = m.garmentTypes.find((x) => x.id === gtId);
     const chart = gt?.default_size_chart_id || chartsFor(gtId)[0]?.id || '';
-    return applyChart({ ...g, garment_type_id: gtId }, chart);
+    const next = applyChart({ ...g, garment_type_id: gtId, style: '', colour: '' }, chart);
+    const defaults = m.fabricDefaults.filter((d) => d.garment_type_id === gtId);
+    // pre-fill the fabric the garment normally uses, only when none has been chosen yet
+    if (!g.fabrics.length && defaults.length) {
+      next.fabrics = defaults.map((d) => ({
+        key: k(), fabric_id: d.fabric_id, ownership: 'business', default_consumption: String(d.default_consumption ?? ''), consumptions: {}, notes: d.notes || '',
+      }));
+    }
+    return next;
   };
   const lockGarments = editing && started;
+  const advMethod = methods.find((x) => x.id === form.advance?.method_id);
+  const isUpi = /upi/i.test(advMethod?.name || '');
+  const isBank = /bank/i.test(advMethod?.name || '');
+  const advanceAmount = toNumber(form.advance?.amount);
 
   function validate(i) {
     const e = [];
@@ -228,7 +306,14 @@ export default function OrderForm({ orderId }) {
     }
     if (name.startsWith('Pricing')) {
       if (totals.total < 0) e.push('Discount cannot be more than the order amount.');
-      if (!editing && toNumber(form.advance.amount) > 0 && !form.advance.method_id) e.push('Select the advance payment method.');
+      if (!editing && advanceAmount > 0 && !form.advance.method_id) e.push('Select the advance payment method.');
+      form.charges.forEach((c, idx) => {
+        const amt = toNumber(c.amount);
+        const note = (c.note || '').trim();
+        if (c.amount !== '' && amt <= 0) e.push(`Charge ${idx + 1}: the amount must be above zero.`);
+        if (amt > 0 && !note) e.push(`Charge ${idx + 1}: say what the charge is for.`);
+        if (note && c.amount === '') e.push(`Charge ${idx + 1}: enter the amount.`);
+      });
     }
     return e;
   }
@@ -247,10 +332,15 @@ export default function OrderForm({ orderId }) {
     production_start_date: form.production_start_date || null,
     target_date: form.target_date || null,
     remarks: form.remarks,
-    ...(showPricing ? { discount_amount: toNumber(form.discount_amount), charges_amount: toNumber(form.charges_amount), charges_note: form.charges_note } : {}),
+    ...(showPricing ? {
+      discount_amount: toNumber(form.discount_amount),
+      charges: form.charges.filter((c) => toNumber(c.amount) > 0).map((c) => ({ amount: toNumber(c.amount), note: c.note.trim() })),
+    } : {}),
     ...(lockGarments ? {} : {
       garments: form.garments.map((g) => ({
         garment_type_id: g.garment_type_id,
+        style: g.style || null,
+        colour: g.colour || null,
         size_chart_id: g.size_chart_id || null,
         description: g.description,
         unit_price: showPricing ? toNumber(g.unit_price) : 0,
@@ -266,6 +356,7 @@ export default function OrderForm({ orderId }) {
   const submit = () => run(async () => {
     const all = steps.flatMap((_, i) => validate(i));
     if (all.length) { setErrors(all); return; }
+    if (styleGap && !lockGarments) { setErrors(['The style and colour of this order could not be loaded. Reload the page before saving.']); return; }
     try {
       if (editing) {
         await rpc('update_order', { p: { order_id: orderId, ...payload() } });
@@ -273,10 +364,11 @@ export default function OrderForm({ orderId }) {
         navigate(`/orders/${orderId}`, { replace: true });
       } else {
         const res = await rpc('create_order', {
-          p: { ...payload(), client_ref: clientRef, advance: toNumber(form.advance.amount) > 0 ? { ...form.advance, amount: toNumber(form.advance.amount) } : null },
+          p: { ...payload(), client_ref: clientRef, advance: advanceAmount > 0 ? { ...form.advance, amount: advanceAmount } : null },
         });
         toast.success(`Order ${res.order_no} created`);
-        navigate(`/orders/${res.id}`, { replace: true });
+        setCreated({ id: res.id, order_no: res.order_no, advance: advanceAmount > 0 });
+        window.scrollTo(0, 0);
       }
     } catch (e) {
       setErrors([e.message]);
@@ -308,9 +400,9 @@ export default function OrderForm({ orderId }) {
                 {!(editing && started) && <Button icon={LuPlus} onClick={() => setNewCustomer(true)}>New</Button>}
               </div>
             </Field>
-            <Field label="Order date" required><Input type="date" value={form.order_date} onChange={(e) => setF({ order_date: e.target.value })} /></Field>
-            <Field label="Production start date" hint="Planned"><Input type="date" value={form.production_start_date} onChange={(e) => setF({ production_start_date: e.target.value })} /></Field>
-            <Field label="Target completion / deadline"><Input type="date" value={form.target_date} onChange={(e) => setF({ target_date: e.target.value })} /></Field>
+            <Field label="Order date" required hint="DD/MM/YYYY"><DateInput value={form.order_date} onChange={(v) => setF({ order_date: v })} aria-label="Order date" /></Field>
+            <Field label="Production start date" hint="Planned, DD/MM/YYYY"><DateInput value={form.production_start_date} onChange={(v) => setF({ production_start_date: v })} aria-label="Production start date" /></Field>
+            <Field label="Target completion / deadline" hint="DD/MM/YYYY"><DateInput value={form.target_date} onChange={(v) => setF({ target_date: v })} aria-label="Deadline" /></Field>
             <Field label="Order number" hint={editing ? undefined : 'Assigned automatically when the order is saved'}>
               <Input value={editing ? detail.data.order.order_no : 'Auto'} disabled />
             </Field>
@@ -322,41 +414,102 @@ export default function OrderForm({ orderId }) {
       {stepName === 'Garments & sizes' && (
         <div className="space-y-4">
           {lockGarments && <Alert tone="info">Quantities cannot be reduced after production starts. Use <b>Add quantity</b> on the order page to increase quantities.</Alert>}
-          {form.garments.map((g, idx) => (
-            <Card key={g.key} title={g.garment_type_id ? gtName(g.garment_type_id) : `Garment ${idx + 1}`}
-              actions={!lockGarments && form.garments.length > 1 && <IconButton icon={LuTrash2} label="Remove garment" onClick={() => setF({ garments: form.garments.filter((x) => x.key !== g.key) })} />}>
-              <div className="grid gap-4 sm:grid-cols-3">
-                <Field label="Garment type" required>
-                  <Select value={g.garment_type_id} onChange={(e) => setGarment(g.key, chooseType(g, e.target.value))} placeholder="Select…" disabled={lockGarments}>
-                    {m.garmentTypes.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-                  </Select>
-                </Field>
-                <Field label="Size chart">
-                  <Select value={g.size_chart_id} onChange={(e) => setGarment(g.key, applyChart(g, e.target.value))} placeholder="No chart (custom sizes)" disabled={lockGarments || !g.garment_type_id}>
-                    {chartsFor(g.garment_type_id).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                  </Select>
-                </Field>
-                <Field label="Description" hint="Optional, e.g. colour or style">
-                  <Input value={g.description} onChange={(e) => setGarment(g.key, { ...g, description: e.target.value })} disabled={lockGarments} />
-                </Field>
-              </div>
-              {g.garment_type_id && (
-                <div className="mt-4">
-                  <p className="mb-2 text-[13px] font-medium text-slate-700">Size-wise quantities</p>
-                  <SizesEditor garment={g} chartSizes={m.chartSizes[g.size_chart_id] || []} onChange={(x) => setGarment(g.key, x)} disabled={lockGarments} />
+          {form.garments.map((g, idx) => {
+            const gt = gtOf(g.garment_type_id);
+            const styleOpts = withCurrent(stylesFor(g.garment_type_id), g.style);
+            const colourOpts = withCurrent(coloursFor(g.garment_type_id), g.colour);
+            return (
+              <Card key={g.key} title={g.garment_type_id ? gtName(g.garment_type_id) : `Garment ${idx + 1}`}
+                actions={!lockGarments && form.garments.length > 1 && <IconButton icon={LuTrash2} label="Remove garment" onClick={() => setF({ garments: form.garments.filter((x) => x.key !== g.key) })} />}>
+                <div className="flex gap-4">
+                  {g.garment_type_id && <GarmentImage path={pickGarmentImage(g.style, gt?.photo_path, stylesFor(g.garment_type_id))} className="size-16" title={`${gt?.name || ''}${g.style ? ` · ${g.style}` : ''}`} />}
+                  <div className="grid flex-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                    <Field label="Garment type" required>
+                      <Select value={g.garment_type_id} onChange={(e) => setGarment(g.key, chooseType(g, e.target.value))} placeholder="Select…" disabled={lockGarments}>
+                        {m.garmentTypes.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                      </Select>
+                    </Field>
+                    <Field label="Style" hint={g.garment_type_id && !styleOpts.length ? 'None set up — add in Setup' : undefined}>
+                      <Select value={g.style} onChange={(e) => setGarment(g.key, { ...g, style: e.target.value })}
+                        placeholder={styleOpts.length ? 'Select style…' : 'No styles'} disabled={lockGarments || !styleOpts.length}>
+                        {styleOpts.map((s) => <option key={s.id} value={s.name}>{s.name}</option>)}
+                      </Select>
+                    </Field>
+                    <Field label="Colour" hint={g.garment_type_id && !colourOpts.length ? 'None set up — add in Setup' : undefined}>
+                      <Select value={g.colour} onChange={(e) => setGarment(g.key, { ...g, colour: e.target.value })}
+                        placeholder={colourOpts.length ? 'Select colour…' : 'No colours'} disabled={lockGarments || !colourOpts.length}>
+                        {colourOpts.map((c) => <option key={c.id} value={c.name}>{c.name}</option>)}
+                      </Select>
+                    </Field>
+                    <Field label="Size chart">
+                      <Select value={g.size_chart_id} onChange={(e) => setGarment(g.key, applyChart(g, e.target.value))} placeholder="No chart (custom sizes)" disabled={lockGarments || !g.garment_type_id}>
+                        {chartsFor(g.garment_type_id).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                      </Select>
+                    </Field>
+                  </div>
                 </div>
-              )}
-            </Card>
-          ))}
+                <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                  <Field label="Notes for this line" hint="Optional, e.g. collar detail, logo position">
+                    <Input value={g.description} onChange={(e) => setGarment(g.key, { ...g, description: e.target.value })} disabled={lockGarments} />
+                  </Field>
+                </div>
+                {g.garment_type_id && (
+                  <div className="mt-4">
+                    <p className="mb-2 text-[13px] font-medium text-slate-700">Size-wise quantities</p>
+                    <SizesEditor garment={g} chartSizes={m.chartSizes[g.size_chart_id] || []} onChange={(x) => setGarment(g.key, x)} disabled={lockGarments} />
+                  </div>
+                )}
+              </Card>
+            );
+          })}
           {!lockGarments && <Button icon={LuPlus} onClick={() => setF({ garments: [...form.garments, emptyGarment()] })}>Add another garment</Button>}
+
+          {form.garments.some((g) => g.garment_type_id) && (
+            <Card title="Summary" subtitle="Each style and colour combination is priced separately in the next step" padded={false}>
+              <div className="scroll-x">
+                <table className="w-full text-sm">
+                  <thead><tr className="border-b border-line bg-surface text-xs uppercase tracking-wide text-slate-500">
+                    <th className="px-4 py-2 text-left font-medium">Garment</th>
+                    <th className="px-4 py-2 text-left font-medium">Style · Colour</th>
+                    <th className="px-4 py-2 text-right font-medium">Pieces</th>
+                    {showPricing && <th className="px-4 py-2 text-right font-medium">Amount</th>}
+                  </tr></thead>
+                  <tbody>
+                    {form.garments.filter((g) => g.garment_type_id).map((g) => (
+                      <tr key={g.key} className="border-b border-line">
+                        <td className="px-4 py-2">{gtName(g.garment_type_id)}{g.description ? <span className="text-slate-500"> · {g.description}</span> : ''}</td>
+                        <td className="px-4 py-2 text-slate-600">{[g.style, g.colour].filter(Boolean).join(' · ') || '—'}</td>
+                        <td className="px-4 py-2 text-right num">{qty(garmentTotal(g))}</td>
+                        {showPricing && <td className="px-4 py-2 text-right num">{toNumber(g.unit_price) ? money(garmentTotal(g) * toNumber(g.unit_price)) : <span className="text-slate-400">price next</span>}</td>}
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr className="font-semibold">
+                      <td className="px-4 py-2" colSpan={2}>Total</td>
+                      <td className="px-4 py-2 text-right num">{qty(form.garments.reduce((s, g) => s + garmentTotal(g), 0))} pcs</td>
+                      {showPricing && <td className="px-4 py-2 text-right num">{money(totals.subtotal)}</td>}
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </Card>
+          )}
         </div>
       )}
 
       {stepName === 'Fabric' && (
         <div className="space-y-4">
-          <Alert tone="info">Fabric is optional for each garment. Customer-provided fabric is tracked separately and never reduces your stock.</Alert>
+          <Alert tone="info" title="How to fill this in">
+            <ol className="ml-4 list-decimal space-y-0.5">
+              <li>Pick the fabric for the garment.</li>
+              <li>Say where it is used, for example collar, sleeves or lining.</li>
+              <li>Enter how much goes into one piece. Leave a size blank to use this default for that size.</li>
+            </ol>
+            <p className="mt-1">Fabric is optional. Customer-provided fabric is tracked separately and never reduces your stock.</p>
+          </Alert>
           {form.garments.map((g) => (
-            <Card key={g.key} title={`${gtName(g.garment_type_id)} · ${qty(garmentTotal(g))} pcs`}
+            <Card key={g.key} title={`${gtName(g.garment_type_id)}${[g.style, g.colour].filter(Boolean).length ? ` · ${[g.style, g.colour].filter(Boolean).join(' · ')}` : ''} · ${qty(garmentTotal(g))} pcs`}
               actions={!lockGarments && (
                 <Button size="sm" icon={LuPlus} onClick={() => setGarment(g.key, { ...g, fabrics: [...g.fabrics, { key: k(), fabric_id: '', ownership: 'business', default_consumption: '', consumptions: {}, notes: '' }] })}>
                   Add fabric
@@ -388,11 +541,14 @@ export default function OrderForm({ orderId }) {
                               <option value="customer">Customer</option>
                             </Select>
                           </Field>
-                          <Field label={`Default per pc (${fab?.unit || 'm'})`}>
+                          <Field label={`Required per piece (${fab?.unit || 'unit'})`}>
                             <NumberInput value={f.default_consumption} onChange={(v) => setFab({ default_consumption: v })} className="w-28" disabled={lockGarments} />
                           </Field>
                           {!lockGarments && <IconButton icon={LuTrash2} label="Remove fabric" onClick={() => setGarment(g.key, { ...g, fabrics: g.fabrics.filter((x) => x.key !== f.key) })} />}
                         </div>
+                        <Field label="Used for" hint="Which part of the garment uses this fabric, e.g. collar, sleeves, lining" className="mt-3">
+                          <Input value={f.notes} onChange={(e) => setFab({ notes: e.target.value })} placeholder="e.g. body and sleeves" disabled={lockGarments} />
+                        </Field>
                         <div className="mt-3 scroll-x">
                           <table className="text-sm">
                             <thead>
@@ -431,7 +587,7 @@ export default function OrderForm({ orderId }) {
 
       {stepName?.startsWith('Pricing') && (
         <div className="space-y-4">
-          <Card title="Garment prices" padded={false}>
+          <Card title="Garment prices" subtitle="Each style and colour has its own price" padded={false}>
             <div className="scroll-x">
               <table className="w-full text-sm">
                 <thead><tr className="border-b border-line bg-surface text-xs uppercase tracking-wide text-slate-500">
@@ -441,7 +597,7 @@ export default function OrderForm({ orderId }) {
                 <tbody>
                   {form.garments.map((g) => (
                     <tr key={g.key} className="border-b border-line">
-                      <td className="px-4 py-2">{gtName(g.garment_type_id)}{g.description ? <span className="text-slate-500"> · {g.description}</span> : ''}</td>
+                      <td className="px-4 py-2">{gtName(g.garment_type_id)}{[g.style, g.colour].filter(Boolean).length ? <span className="text-slate-500"> · {[g.style, g.colour].filter(Boolean).join(' · ')}</span> : ''}{g.description ? <span className="text-slate-500"> · {g.description}</span> : ''}</td>
                       <td className="px-4 py-2 text-right num">{qty(garmentTotal(g))}</td>
                       <td className="px-4 py-2 text-right">
                         <NumberInput value={g.unit_price} onChange={(v) => setGarment(g.key, { ...g, unit_price: v })} className="ml-auto h-8.5 w-28" disabled={lockGarments} aria-label="Price per piece" />
@@ -455,25 +611,57 @@ export default function OrderForm({ orderId }) {
             {lockGarments && <p className="px-4 py-2 text-xs text-slate-500">Prices are locked after production starts. Adjust the final amount with a discount or additional charge.</p>}
           </Card>
           <div className="grid gap-4 lg:grid-cols-2">
-            <Card title="Discount & charges">
-              <div className="grid gap-3 sm:grid-cols-2">
+            <Card title="Discount & additional charges">
+              <div className="space-y-4">
                 <Field label="Discount (₹)"><NumberInput value={form.discount_amount} onChange={(v) => setF({ discount_amount: v })} /></Field>
-                <Field label="Additional charges (₹)"><NumberInput value={form.charges_amount} onChange={(v) => setF({ charges_amount: v })} /></Field>
-                <Field label="Charges description" className="sm:col-span-2"><Input value={form.charges_note} onChange={(e) => setF({ charges_note: e.target.value })} placeholder="e.g. Embroidery, transport" /></Field>
+                <div>
+                  <p className="mb-2 text-[13px] font-medium text-slate-700">Additional charges</p>
+                  {form.charges.length === 0 && <p className="mb-2 text-xs text-slate-500">No additional charges. Add one for custom buttons, special finishing, design work and similar.</p>}
+                  <div className="space-y-2">
+                    {form.charges.map((c, idx) => (
+                      <div key={c.key} className="grid gap-2 sm:grid-cols-[8rem_1fr_auto] sm:items-start">
+                        <NumberInput value={c.amount} onChange={(v) => setCharge(c.key, { amount: v })} placeholder="₹ amount" aria-label={`Charge ${idx + 1} amount`} />
+                        <Input value={c.note} onChange={(e) => setCharge(c.key, { note: e.target.value })} placeholder="What is it for? e.g. custom buttons" aria-label={`Charge ${idx + 1} note`} />
+                        <IconButton icon={LuTrash2} label="Remove charge" onClick={() => setF({ charges: form.charges.filter((x) => x.key !== c.key) })} />
+                      </div>
+                    ))}
+                  </div>
+                  <Button size="sm" className="mt-2" icon={LuPlus} onClick={() => setF({ charges: [...form.charges, { key: k(), amount: '', note: '' }] })}>Add charge</Button>
+                </div>
               </div>
             </Card>
             <Card title={editing ? 'Order total' : 'Advance payment'}>
               {!editing && can('finance.record') && (
-                <div className="mb-4 grid gap-3 sm:grid-cols-2">
-                  <Field label="Advance received (₹)" hint="Optional"><NumberInput value={form.advance.amount} onChange={(v) => setF({ advance: { ...form.advance, amount: v } })} /></Field>
-                  <Field label="Method"><PaymentMethodSelect value={form.advance.method_id} onChange={(v) => setF({ advance: { ...form.advance, method_id: v } })} /></Field>
-                  <Field label="Reference" className="sm:col-span-2"><Input value={form.advance.reference} onChange={(e) => setF({ advance: { ...form.advance, reference: e.target.value } })} placeholder="UPI ref / cheque no." /></Field>
+                <div className="mb-4 space-y-3">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field label="Advance received (₹)" hint="Optional"><NumberInput value={form.advance.amount} onChange={(v) => setF({ advance: { ...form.advance, amount: v } })} /></Field>
+                    <Field label="Method"><PaymentMethodSelect value={form.advance.method_id} onChange={(v) => { setF({ advance: { ...form.advance, method_id: v } }); setShowQr(false); }} /></Field>
+                    <Field label="Reference" className="sm:col-span-2"><Input value={form.advance.reference} onChange={(e) => setF({ advance: { ...form.advance, reference: e.target.value } })} placeholder="UPI ref / cheque no." /></Field>
+                  </div>
+                  {isUpi && (
+                    <div className="rounded-lg border border-line p-3">
+                      {!showQr ? (
+                        <Button size="sm" icon={LuQrCode} onClick={() => setShowQr(true)}>Show payment QR code</Button>
+                      ) : advanceAmount > 0 ? (
+                        <UpiQr upiId={settings?.upi_id} payeeName={settings?.upi_payee_name || settings?.business_name} amount={advanceAmount}
+                          note={`Advance ${form.advance.reference || ''}`.trim()} />
+                      ) : (
+                        <Alert tone="info">Enter the advance amount to prefill the QR code.</Alert>
+                      )}
+                    </div>
+                  )}
+                  {isBank && (
+                    <div className="rounded-lg border border-line p-3">
+                      <p className="mb-2 text-[13px] font-medium text-slate-700">Bank transfer details</p>
+                      <BankDetails settings={settings} />
+                    </div>
+                  )}
                 </div>
               )}
               <dl className="space-y-1.5 text-sm">
                 <div className="flex justify-between"><dt className="text-slate-500">Garments subtotal</dt><dd className="num">{money(totals.subtotal)}</dd></div>
                 <div className="flex justify-between"><dt className="text-slate-500">Discount</dt><dd className="num">− {money(toNumber(form.discount_amount))}</dd></div>
-                <div className="flex justify-between"><dt className="text-slate-500">Additional charges</dt><dd className="num">+ {money(toNumber(form.charges_amount))}</dd></div>
+                <div className="flex justify-between"><dt className="text-slate-500">Additional charges</dt><dd className="num">+ {money(totals.charges)}</dd></div>
                 <div className="flex justify-between border-t border-line pt-1.5 font-semibold"><dt>Final order amount</dt><dd className="num">{money(totals.total)}</dd></div>
                 {!editing && <div className="flex justify-between"><dt className="text-slate-500">Outstanding after advance</dt><dd className="num font-medium">{money(totals.outstanding)}</dd></div>}
               </dl>
@@ -484,45 +672,104 @@ export default function OrderForm({ orderId }) {
 
       {stepName === 'Review' && (
         <div className="space-y-4">
-          <Card title="Customer & dates">
-            <dl className="grid gap-3 text-sm sm:grid-cols-4">
-              <div><dt className="text-xs text-slate-500">Customer</dt><dd className="font-medium">{customer?.name}</dd></div>
-              <div><dt className="text-xs text-slate-500">Order date</dt><dd>{date(form.order_date)}</dd></div>
-              <div><dt className="text-xs text-slate-500">Production start</dt><dd>{date(form.production_start_date)}</dd></div>
-              <div><dt className="text-xs text-slate-500">Deadline</dt><dd>{date(form.target_date)}</dd></div>
-              {form.remarks && <div className="sm:col-span-4"><dt className="text-xs text-slate-500">Remarks</dt><dd>{form.remarks}</dd></div>}
-            </dl>
-          </Card>
-          {form.garments.map((g) => (
-            <Card key={g.key} title={`${gtName(g.garment_type_id)}${g.description ? ` · ${g.description}` : ''}`}
-              subtitle={`${qty(garmentTotal(g))} pcs${showPricing ? ` × ${money(toNumber(g.unit_price))} = ${money(garmentTotal(g) * toNumber(g.unit_price))}` : ''}`}>
-              <div className="flex flex-wrap gap-2">
-                {g.sizes.filter((s) => toNumber(s.quantity) > 0).map((s) => (
-                  <span key={s.label} className="rounded-md bg-surface px-2.5 py-1 text-sm"><b>{s.label}</b> <span className="num">{s.quantity}</span></span>
-                ))}
-              </div>
-              {g.fabrics.length > 0 && (
-                <ul className="mt-3 space-y-1 text-sm text-slate-600">
-                  {g.fabrics.map((f) => {
-                    const fab = fabrics.find((x) => x.fabric_id === f.fabric_id);
-                    return (
-                      <li key={f.key}>
-                        {fab?.name} — {f.ownership === 'customer' ? 'customer-provided' : 'business stock'}, estimated <b className="num">{qty(Math.round(fabricEstimate(g, f) * 1000) / 1000, fab?.unit)}</b>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Card title="Customer">
+              <p className="font-medium">{customer?.name}</p>
+              {customer?.phone && <p className="text-sm text-slate-500">{customer.phone}</p>}
             </Card>
-          ))}
-          {showPricing && (
-            <Card title="Amount">
-              <dl className="grid gap-3 text-sm sm:grid-cols-4">
-                <div><dt className="text-xs text-slate-500">Subtotal</dt><dd className="num">{money(totals.subtotal)}</dd></div>
-                <div><dt className="text-xs text-slate-500">Discount / charges</dt><dd className="num">− {money(toNumber(form.discount_amount))} / + {money(toNumber(form.charges_amount))}</dd></div>
-                <div><dt className="text-xs text-slate-500">Final amount</dt><dd className="num font-semibold">{money(totals.total)}</dd></div>
-                {!editing && <div><dt className="text-xs text-slate-500">Advance · outstanding</dt><dd className="num">{money(toNumber(form.advance.amount))} · {money(totals.outstanding)}</dd></div>}
+            <Card title="Dates">
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
+                <dt className="text-slate-500">Order</dt><dd>{date(form.order_date)}</dd>
+                <dt className="text-slate-500">Production start</dt><dd>{date(form.production_start_date)}</dd>
+                <dt className="text-slate-500">Deadline</dt><dd>{date(form.target_date)}</dd>
               </dl>
+            </Card>
+          </div>
+          {form.remarks && <Alert tone="info">{form.remarks}</Alert>}
+
+          <Card title="Garments" padded={false}>
+            <div className="scroll-x">
+              <table className="w-full text-sm">
+                <thead><tr className="border-b border-line bg-surface text-xs uppercase tracking-wide text-slate-500">
+                  <th className="px-4 py-2 text-left font-medium">Garment</th>
+                  <th className="px-4 py-2 text-left font-medium">Style · Colour</th>
+                  <th className="px-4 py-2 text-left font-medium">Sizes</th>
+                  <th className="px-4 py-2 text-right font-medium">Pcs</th>
+                  {showPricing && <th className="px-4 py-2 text-right font-medium">Price / pc</th>}
+                  {showPricing && <th className="px-4 py-2 text-right font-medium">Amount</th>}
+                </tr></thead>
+                <tbody>
+                  {form.garments.map((g) => (
+                    <tr key={g.key} className="border-b border-line align-top">
+                      <td className="px-4 py-2">
+                        <div className="flex items-center gap-3">
+                          <GarmentImage path={pickGarmentImage(g.style, gtOf(g.garment_type_id)?.photo_path, stylesFor(g.garment_type_id))} className="size-10" title={`${gtName(g.garment_type_id)}${g.style ? ` · ${g.style}` : ''}`} />
+                          <span>{gtName(g.garment_type_id)}{g.description ? <span className="block text-xs text-slate-500">{g.description}</span> : null}</span>
+                        </div>
+                      </td>
+                      <td className="px-4 py-2 text-slate-600">{[g.style, g.colour].filter(Boolean).join(' · ') || '—'}</td>
+                      <td className="px-4 py-2 text-slate-600">{g.sizes.filter((s) => toNumber(s.quantity) > 0).map((s) => `${s.label}×${s.quantity}`).join(', ') || '—'}</td>
+                      <td className="px-4 py-2 text-right num">{qty(garmentTotal(g))}</td>
+                      {showPricing && <td className="px-4 py-2 text-right num">{money(toNumber(g.unit_price))}</td>}
+                      {showPricing && <td className="px-4 py-2 text-right num font-medium">{money(garmentTotal(g) * toNumber(g.unit_price))}</td>}
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="font-semibold">
+                    <td className="px-4 py-2" colSpan={3}>Total</td>
+                    <td className="px-4 py-2 text-right num">{qty(form.garments.reduce((s, g) => s + garmentTotal(g), 0))}</td>
+                    {showPricing && <td />}
+                    {showPricing && <td className="px-4 py-2 text-right num">{money(totals.subtotal)}</td>}
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </Card>
+
+          {form.garments.some((g) => g.fabrics.length > 0) && (
+            <Card title="Fabric">
+              <ul className="space-y-2 text-sm">
+                {form.garments.flatMap((g) => g.fabrics.map((f) => {
+                  const fab = fabrics.find((x) => x.fabric_id === f.fabric_id);
+                  return (
+                    <li key={f.key} className="flex flex-wrap justify-between gap-2 border-b border-line pb-2 last:border-0">
+                      <span><b>{fab?.name || 'Fabric'}</b> <span className="text-slate-500">for {gtName(g.garment_type_id)}{f.notes ? ` · ${f.notes}` : ''}</span></span>
+                      <span className="text-slate-600">{f.ownership === 'customer' ? 'Customer-provided' : 'Business stock'} · est. <b className="num">{qty(Math.round(fabricEstimate(g, f) * 1000) / 1000, fab?.unit)}</b></span>
+                    </li>
+                  );
+                }))}
+              </ul>
+            </Card>
+          )}
+
+          {showPricing && (
+            <Card title="Amount & payment">
+              <dl className="grid gap-x-8 gap-y-2 text-sm sm:grid-cols-2">
+                <div className="flex justify-between"><dt className="text-slate-500">Garments subtotal</dt><dd className="num">{money(totals.subtotal)}</dd></div>
+                <div className="flex justify-between"><dt className="text-slate-500">Discount</dt><dd className="num">− {money(toNumber(form.discount_amount))}</dd></div>
+                {form.charges.filter((c) => toNumber(c.amount) > 0).map((c) => (
+                  <div key={c.key} className="flex justify-between gap-4"><dt className="text-slate-500">{c.note || 'Additional charge'}</dt><dd className="num">+ {money(toNumber(c.amount))}</dd></div>
+                ))}
+                <div className="flex justify-between border-t border-line pt-2 text-base font-semibold sm:col-span-2"><dt>Final amount</dt><dd className="num">{money(totals.total)}</dd></div>
+                {!editing && (
+                  <>
+                    <div className="flex justify-between"><dt className="text-slate-500">Advance{advMethod ? ` (${advMethod.name})` : ''}</dt><dd className="num">{money(advanceAmount)}</dd></div>
+                    <div className="flex justify-between"><dt className="text-slate-500">Outstanding</dt><dd className="num font-medium">{money(totals.outstanding)}</dd></div>
+                    {form.advance.reference && <div className="flex justify-between sm:col-span-2"><dt className="text-slate-500">Reference</dt><dd>{form.advance.reference}</dd></div>}
+                  </>
+                )}
+              </dl>
+              {!editing && advanceAmount > 0 && (
+                <div className="mt-4 border-t border-line pt-3 text-sm">
+                  <p className="mb-1.5 font-medium text-slate-700">Payment details</p>
+                  {isUpi && (settings?.upi_id
+                    ? <p>UPI ID <span className="font-mono">{settings.upi_id}</span>{settings.upi_payee_name ? <> · payee {settings.upi_payee_name}</> : null}</p>
+                    : <Alert tone="warning">UPI is selected but no UPI ID is set. Add it in Setup › Payment details.</Alert>)}
+                  {isBank && <BankDetails settings={settings} />}
+                  {!isUpi && !isBank && <p className="text-slate-600">Method: {advMethod?.name || 'Not selected'}</p>}
+                </div>
+              )}
             </Card>
           )}
         </div>

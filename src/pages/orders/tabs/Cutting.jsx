@@ -4,10 +4,11 @@ import {
   Alert, Badge, Button, Card, ConfirmDialog, DataTable, Field, Input, Menu, Modal, NumberInput, Select, useToast,
 } from '../../../components/ui';
 import { one, rpc } from '../../../lib/api';
+import { generateCuttingChallan } from '../../../lib/documents';
 import { useAuth } from '../../../lib/auth';
-import { dateTime, newClientRef, qty, today, toNumber } from '../../../lib/format';
+import { dateTime, lotLabel, newClientRef, qty, today, toNumber } from '../../../lib/format';
 import { useAction } from '../../../lib/hooks';
-import { allLots, isWorkable, LotTitle, SizeChips } from './common';
+import { allLots, isWorkable, LotTitle, PdfButtons, SizeChips } from './common';
 
 function FabricMoveModal({ open, onClose, lot, task, mode, onDone }) {
   const toast = useToast();
@@ -101,7 +102,7 @@ function WriteoffModal({ open, onClose, lot, onDone }) {
 }
 
 export default function Cutting({ detail, refresh }) {
-  const { can } = useAuth();
+  const { can, settings } = useAuth();
   const toast = useToast();
   const lots = allLots(detail);
   const workable = isWorkable(detail) && can('production.record');
@@ -110,12 +111,13 @@ export default function Cutting({ detail, refresh }) {
   const [writeoff, setWriteoff] = useState(null);
   const [busyTask, setBusyTask] = useState(null);
 
+  // Cutting needs all of the fabric the garment requires. The server checks this too.
+  const fabricShort = (t) => Boolean(t.order_garment_fabric_id) && (
+    t.ownership === 'customer' ? Number(t.customer_received) < Number(t.estimated) : Number(t.issued) < Number(t.estimated));
+  const shortBy = (t) => Math.max(0, Number(t.estimated) - Number(t.ownership === 'customer' ? t.customer_received : t.issued));
+
+  // The server refuses completion while issued fabric is below the requirement; its message is shown as the toast.
   const complete = async (lot, t) => {
-    if (t.order_garment_fabric_id && t.ownership === 'business' && Number(t.issued) <= 0) {
-      setMove({ lot, task: t, mode: 'issue' });
-      toast.info('Issue the fabric first, then mark cutting complete.');
-      return;
-    }
     setBusyTask(t.id);
     try {
       const r = await rpc('complete_cutting_task', { p_task_id: t.id });
@@ -130,11 +132,24 @@ export default function Cutting({ detail, refresh }) {
       {lots.map((l) => (
         <Card key={l.lot_id} padded={false}
           title={<LotTitle lot={l} right={l.cutting_completed_at ? <Badge tone="green"><LuCheck className="size-3" /> Cut {dateTime(l.cutting_completed_at)}</Badge> : <Badge tone="amber">{l.tasks_done}/{l.tasks_total} tasks done</Badge>} />}
-          actions={workable && l.cutting_completed_at && <Button size="sm" variant="ghost" onClick={() => setWriteoff(l)}>Write off pieces</Button>}>
+          actions={(
+            <>
+              <PdfButtons label="Cutting challan" filename={`Cutting-${lotLabel(l)}.pdf`} build={() => generateCuttingChallan(settings, detail, l.lot_id)} />
+              {workable && l.cutting_completed_at && <Button size="sm" variant="ghost" onClick={() => setWriteoff(l)}>Write off pieces</Button>}
+            </>
+          )}>
           <div className="border-b border-line px-4 py-3 text-sm">
             <span className="mr-2 text-slate-500">Sizes to cut ({qty(l.ordered)} pcs):</span>
             <SizeChips items={l.sizes} valueKey="ordered" />
           </div>
+          {l.cutting_tasks.some(fabricShort) && (
+            <div className="border-b border-line px-4 py-3">
+              <Alert tone="warning">
+                Fabric short for this garment: {l.cutting_tasks.filter(fabricShort).map((t) => `${t.fabric_name} needs ${qty(shortBy(t), t.unit)} more`).join('; ')}.
+                Cutting can only be marked complete after the full fabric is issued.
+              </Alert>
+            </div>
+          )}
           <DataTable rows={l.cutting_tasks} columns={[
             { key: 'task', header: 'Cutting task', render: (t) => (
               <div className="flex items-center gap-2">

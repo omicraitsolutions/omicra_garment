@@ -40,7 +40,7 @@ export default function ContractorsList() {
 
   return (
     <>
-      <PageHeader title="Contractors" subtitle="Outside contractors and own branches that receive stitching work"
+      <PageHeader title="Contractors" helpSection="contractors" subtitle="Outside contractors and own branches that receive stitching work"
         actions={can('people.manage') && <Button variant="primary" icon={LuPlus} onClick={() => setOpen(true)}>New contractor</Button>} />
       <Toolbar>
         <SearchInput value={search} onChange={setSearch} placeholder="Search contractors…" className="sm:w-80" />

@@ -3,6 +3,8 @@ import { LuPencil, LuPlus, LuUndo2 } from 'react-icons/lu';
 import { CONTRACTOR_FIELDS, RecordFormModal, withActive } from '../../components/EntityForms';
 import { PaymentModal } from '../../components/payments';
 import RatesEditor from '../../components/RatesEditor';
+import WhatsAppMenu from '../../components/WhatsAppMenu';
+import { contractorMessages } from '../../lib/whatsapp';
 import {
   Badge, Button, Card, ConfirmDialog, DataTable, ErrorState, KeyValue, PageHeader, PageLoader, Stat, Tabs, useToast,
 } from '../../components/ui';
@@ -46,6 +48,11 @@ export default function ContractorProfile({ contractorId }) {
         subtitle={[c.contact_person, c.phone].filter(Boolean).join(' · ')}
         actions={(
           <>
+            <WhatsAppMenu phone={c.phone} options={[
+              { label: 'New work assigned', text: contractorMessages.assigned({ contractor: c.contact_person || c.name, business: null }) },
+              { label: 'Work received', text: contractorMessages.workReceived({ contractor: c.contact_person || c.name, business: null }) },
+              { label: 'Thank you (work completed)', text: contractorMessages.completed({ contractor: c.contact_person || c.name, business: null }) },
+            ]} />
             {can('people.manage') && <Button icon={LuPencil} onClick={() => setEdit(true)}>Edit</Button>}
             {can('finance.record') && <Button variant="primary" icon={LuPlus} onClick={() => setPay(true)}>Record payment</Button>}
           </>
@@ -69,7 +76,7 @@ export default function ContractorProfile({ contractorId }) {
       {tab === 'work' && (
         <div className="rounded-lg border border-line">
           <DataTable rowKey="distribution_id" rows={dists} empty="No work given yet" columns={[
-            { key: 'challan_no', header: 'Challan', render: (d) => <span className="font-medium">{d.challan_no}{d.status === 'void' && <Badge tone="red" className="ml-2">Void</Badge>}</span> },
+            { key: 'challan_no', header: 'Challan', render: (d) => <span className="font-medium">{d.challan_no}{d.status === 'void' && <Badge tone="red" className="ml-2">Cancelled</Badge>}</span> },
             { key: 'issue_date', header: 'Date', render: (d) => date(d.issue_date) },
             { key: 'order_no', header: 'Order', render: (d) => <Link to={`/orders/${d.order_id}?tab=distribution`} className="hover:underline">{d.order_no}</Link> },
             { key: 'garment', header: 'Garment', render: (d) => lotLabel(d) },

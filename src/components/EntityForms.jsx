@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { insertRow, updateRow } from '../lib/api';
 import { useAction } from '../lib/hooks';
+import DateInput from './DateInput';
 import { Alert, Button, Checkbox, Field, Input, Modal, NumberInput, Select, Textarea, useToast } from './ui';
 
 /**
@@ -63,6 +64,8 @@ export function RecordFormModal({ open, onClose, table, title, fields, initial, 
                       <Select value={values[f.key] ?? ''} onChange={(e) => set(f.key, e.target.value)}>
                         {f.options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                       </Select>
+                    ) : f.type === 'date' ? (
+                      <DateInput value={values[f.key] ?? ''} onChange={(v) => set(f.key, v)} aria-label={f.label} />
                     ) : <Input type={f.type || 'text'} value={values[f.key] ?? ''} onChange={(e) => set(f.key, e.target.value)} autoFocus={f === fields[0]} />}
               </Field>
             )}

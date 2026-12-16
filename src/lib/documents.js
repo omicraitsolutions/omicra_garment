@@ -1,5 +1,5 @@
 import { list, one } from './api';
-import { amountInWords, date, lotLabel, qty } from './format';
+import { amountInWords, date, lotLabel, qty, today } from './format';
 import { createDocument, downloadPdf, pdfMoney, printPdf } from './pdf';
 
 function partyLines(p) {
@@ -47,6 +47,37 @@ export async function jobChallanPdf(settings, detail, dist, { showRate } = {}) {
   doc.paragraph(dist.instructions, { label: 'Instructions' });
   doc.paragraph(settings?.doc_terms, { label: 'Terms' });
   doc.signatures(['Issued by', `Received by (${contractor?.name || 'contractor'})`]);
+  return doc.finish();
+}
+
+/**
+ * Cutting challan for one garment lot: handed to the cutting master with the sizes to cut.
+ * masterName is printed on the challan; leave it empty to print a blank line to fill in.
+ */
+export async function generateCuttingChallan(settings, detail, lotId, { masterName = '', issueDate } = {}) {
+  const { garment, lot } = findLot(detail, lotId);
+  const doc = await createDocument({ settings, title: `Cutting challan ${lotLabel(lot)}` });
+  const style = [garment?.style, garment?.colour].filter(Boolean).join(' · ');
+  doc.header({ docTitle: 'Cutting Challan', docNo: detail.order.order_no, docDate: date(issueDate || today()), extra: [['Order', detail.order.order_no]] });
+  doc.blocks([
+    { title: 'Cutting master', lines: [masterName || '______________________________', 'Name / signature on receipt'] },
+    { title: 'Garment', lines: [garment?.garment_name, style && `Style / colour: ${style}`, garment?.description, `Lot: ${lotLabel(lot)}`, `Order ${detail.order.order_no}`] },
+  ]);
+  const sizes = lot.sizes || [];
+  doc.heading('Sizes to cut');
+  doc.table({
+    columns: [{ header: 'Size', w: 2 }, { header: 'Quantity to cut', align: 'right' }, { header: 'Already cut', align: 'right' }, { header: 'Balance', align: 'right', bold: true }],
+    rows: sizes.map((s) => [s.size_label, qty(s.ordered), qty(s.cut_qty), qty(s.ordered - s.cut_qty)]),
+    totals: ['Total', qty(sizes.reduce((t, s) => t + s.ordered, 0)), qty(sizes.reduce((t, s) => t + s.cut_qty, 0)), qty(sizes.reduce((t, s) => t + (s.ordered - s.cut_qty), 0))],
+  });
+  if (lot.fabric_status?.length) {
+    doc.heading('Fabric');
+    doc.table({
+      columns: [{ header: 'Fabric', w: 3 }, { header: 'Colour', w: 2 }, { header: 'Required', align: 'right' }, { header: 'Issued / received', align: 'right' }],
+      rows: lot.fabric_status.map((f) => [f.fabric_name, f.color || '-', qty(f.estimated, f.unit), qty(f.ownership === 'customer' ? f.customer_received : f.issued, f.unit)]),
+    });
+  }
+  doc.signatures(['Issued by', 'Received by (cutting master)']);
   return doc.finish();
 }
 

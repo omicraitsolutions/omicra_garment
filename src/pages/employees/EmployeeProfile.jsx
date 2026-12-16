@@ -134,7 +134,7 @@ export default function EmployeeProfile({ employeeId }) {
       {tab === 'work' && (
         <>
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <Segmented size="sm" value={filter} onChange={setFilter} options={[{ value: 'all', label: 'All' }, { value: 'unpaid', label: 'Unpaid' }, { value: 'paid', label: 'Paid' }, { value: 'void', label: 'Void' }]} />
+            <Segmented size="sm" value={filter} onChange={setFilter} options={[{ value: 'all', label: 'All' }, { value: 'unpaid', label: 'Unpaid' }, { value: 'paid', label: 'Paid' }, { value: 'void', label: 'Cancelled' }]} />
             {can('finance.record') && (
               <Button variant="primary" icon={LuWallet} disabled={!selEntries.length} onClick={() => setModal('settle')}>
                 Pay selected ({selEntries.length}){selEntries.length ? ` · ${money(selEntries.reduce((s, w) => s + Number(w.total_amount), 0))}` : ''}
@@ -156,7 +156,7 @@ export default function EmployeeProfile({ employeeId }) {
                 </span>
               ) },
               fin && { key: 'total_amount', header: 'Amount', align: 'right', render: (w) => <b>{money(w.total_amount)}</b> },
-              { key: 'status', header: 'Status', render: (w) => (w.status === 'void' ? <Badge tone="red">Void</Badge> : !fin ? <Badge tone="blue">Verified</Badge> : w.is_paid ? <Badge tone="green">Paid · {w.settlement_voucher_no}</Badge> : <Badge tone="amber">Unpaid</Badge>) },
+              { key: 'status', header: 'Status', render: (w) => (w.status === 'void' ? <Badge tone="red">Cancelled</Badge> : !fin ? <Badge tone="blue">Verified</Badge> : w.is_paid ? <Badge tone="green">Paid · {w.settlement_voucher_no}</Badge> : <Badge tone="amber">Unpaid</Badge>) },
             ].filter(Boolean)} />
           </div>
         </>

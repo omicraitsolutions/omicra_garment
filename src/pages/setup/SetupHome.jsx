@@ -3,7 +3,7 @@ import { LuCopy, LuPencil, LuPlus, LuTrash2, LuUpload } from 'react-icons/lu';
 import { clearPaymentMethodsCache } from '../../components/forms';
 import {
   Alert, Badge, Button, Card, Checkbox, ConfirmDialog, DataTable, ErrorState, Field, IconButton, Input, Modal, NumberInput, PageHeader,
-  PageLoader, Select, Tabs, Textarea, useToast,
+  PageLoader, Select, Tabs, Textarea, cx, useToast,
 } from '../../components/ui';
 import { insertRow, list, rpc, updateRow } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
@@ -11,6 +11,7 @@ import { dateTime } from '../../lib/format';
 import { useAction, useLoad } from '../../lib/hooks';
 import { useSearchParam } from '../../lib/router';
 import { BRANDING_BUCKET, supabase } from '../../lib/supabase';
+import GarmentImage, { useSignedUrl } from '../../components/GarmentImage';
 import StockModal from '../inventory/StockModal';
 
 /* ------------------------------ Business ------------------------------ */
@@ -128,41 +129,236 @@ function DocumentSettings() {
   );
 }
 
-/* ------------------------------ Garment types ------------------------------ */
-function GarmentTypes() {
+/* ------------------------------ Payment details ------------------------------ */
+// Used by order payment screens (UPI QR, bank transfer) and by receipts.
+function PaymentDetails() {
+  const { settings, reloadSettings } = useAuth();
   const toast = useToast();
-  const { data, error, loading, reload } = useLoad(async () => {
-    const [types, charts, links] = await Promise.all([
-      list('garment_types', (q) => q.order('sort_order').order('name')), list('size_charts', (q) => q.order('name')), list('garment_type_size_charts'),
-    ]);
-    return { types, charts, links };
-  }, []);
-  const [edit, setEdit] = useState(null);
+  const [v, setV] = useState(settings);
   const [busy, run] = useAction();
-  if (loading && !data) return <PageLoader />;
-  if (error) return <ErrorState error={error} onRetry={reload} />;
-  const chartName = (id) => data.charts.find((c) => c.id === id)?.name;
+  useEffect(() => setV(settings), [settings]);
+  if (!v) return <PageLoader />;
+  const set = (k) => (e) => setV({ ...v, [k]: e.target.value });
+  const fields = ['upi_id', 'upi_payee_name', 'bank_account_name', 'bank_name', 'bank_account_no', 'bank_ifsc', 'bank_branch', 'payment_instructions'];
   const save = () => run(async () => {
     try {
-      await rpc('save_garment_type', { p: edit });
-      toast.success('Garment type saved'); setEdit(null); reload({ silent: true });
+      const upi = (v.upi_id || '').trim();
+      if (upi && !upi.includes('@')) throw new Error('UPI ID must contain @, for example shop@bank.');
+      const ifsc = (v.bank_ifsc || '').trim().toUpperCase();
+      if (ifsc && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc)) throw new Error('IFSC looks wrong. It is 11 characters, for example SBIN0001234.');
+      await updateRow('business_settings', 1, Object.fromEntries(fields.map((f) => [
+        f, typeof v[f] === 'string' ? (f === 'bank_ifsc' ? ifsc : v[f].trim()) || null : v[f],
+      ])));
+      await reloadSettings();
+      toast.success('Payment details saved');
     } catch (e) { toast.error(e); }
   });
   return (
-    <Card title="Garment types" padded={false} actions={<Button size="sm" variant="primary" icon={LuPlus} onClick={() => setEdit({ name: '', code: '', description: '', default_size_chart_id: '', size_chart_ids: [], is_active: true, sort_order: 0 })}>Add garment type</Button>}>
+    <Card title="Payment details" subtitle="Shown when collecting advance payments (UPI QR code, bank transfer) and on receipts"
+      footer={<div className="flex justify-end"><Button variant="primary" loading={busy} onClick={save}>Save payment details</Button></div>}>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="UPI ID" hint="For example shop@okhdfcbank" className="sm:col-span-1"><Input value={v.upi_id || ''} onChange={set('upi_id')} placeholder="name@bank" /></Field>
+        <Field label="UPI payee name" hint="Name shown to the customer in their UPI app"><Input value={v.upi_payee_name || ''} onChange={set('upi_payee_name')} /></Field>
+        <Field label="Account holder name"><Input value={v.bank_account_name || ''} onChange={set('bank_account_name')} /></Field>
+        <Field label="Bank name"><Input value={v.bank_name || ''} onChange={set('bank_name')} /></Field>
+        <Field label="Account number"><Input value={v.bank_account_no || ''} onChange={set('bank_account_no')} inputMode="numeric" /></Field>
+        <Field label="IFSC"><Input value={v.bank_ifsc || ''} onChange={set('bank_ifsc')} placeholder="SBIN0001234" className="uppercase" /></Field>
+        <Field label="Branch"><Input value={v.bank_branch || ''} onChange={set('bank_branch')} /></Field>
+        <Field label="Payment instructions" className="sm:col-span-2" hint="Printed under bank details, e.g. quote the order number"><Textarea rows={2} value={v.payment_instructions || ''} onChange={set('payment_instructions')} /></Field>
+      </div>
+    </Card>
+  );
+}
+
+/* ------------------------------ Garment types ------------------------------ */
+const IMAGE_TYPES = /image\/(png|jpe?g|webp)/;
+/** Upload a garment/style image to the branding bucket and return its path. Throws a readable error. */
+async function uploadGarmentImage(file, folder) {
+  if (!IMAGE_TYPES.test(file.type)) throw new Error('Use a PNG, JPG or WebP image.');
+  if (file.size > 2 * 1024 * 1024) throw new Error('Image must be under 2 MB.');
+  const ext = file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg';
+  const path = `${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  const { error: upErr } = await supabase.storage.from(BRANDING_BUCKET).upload(path, file, { upsert: true, contentType: file.type });
+  if (upErr) throw upErr;
+  return path;
+}
+
+function GarmentThumb({ path, className = 'size-10' }) {
+  return <GarmentImage path={path} className={className} />;
+}
+
+/** Styles: name plus an optional image of its own (falls back to the garment type's default image). */
+function StyleList({ items, onChange, defaultPath }) {
+  const toast = useToast();
+  const [text, setText] = useState('');
+  const [busyIdx, setBusyIdx] = useState(null);
+  const add = () => {
+    const v = text.trim();
+    setText('');
+    if (!v || items.some((x) => x.name.toLowerCase() === v.toLowerCase())) return;
+    onChange([...items, { name: v, image_path: null }]);
+  };
+  const setImage = async (i, file) => {
+    if (!file) return;
+    setBusyIdx(i);
+    try {
+      const path = await uploadGarmentImage(file, 'garment-types/styles');
+      onChange(items.map((x, j) => (j === i ? { ...x, image_path: path } : x)));
+    } catch (e) { toast.error(e); } finally { setBusyIdx(null); }
+  };
+  return (
+    <div>
+      <p className="mb-1.5 text-[13px] font-medium text-slate-700">Styles</p>
+      {items.length === 0 && <span className="text-xs text-slate-400">None yet</span>}
+      <div className="space-y-2">
+        {items.map((x, i) => (
+          <div key={x.name} className="flex flex-wrap items-center gap-3 rounded-md border border-line px-3 py-2">
+            <GarmentImage path={x.image_path || defaultPath} className="size-10" title={x.name} />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium text-slate-800">{x.name}</p>
+              <p className="text-xs text-slate-500">{x.image_path ? 'Own image' : defaultPath ? 'Uses the garment image' : 'No image'}</p>
+            </div>
+            <label className={cx('inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-line px-2.5 py-1.5 text-xs hover:bg-surface', busyIdx === i && 'opacity-50')}>
+              <LuUpload className="size-3.5" /> {busyIdx === i ? 'Uploading…' : x.image_path ? 'Change image' : 'Add image'}
+              <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" disabled={busyIdx === i} onChange={(e) => { setImage(i, e.target.files?.[0]); e.target.value = ''; }} />
+            </label>
+            {x.image_path && <Button size="sm" variant="ghost" onClick={() => onChange(items.map((y, j) => (j === i ? { ...y, image_path: null } : y)))}>Remove image</Button>}
+            <button type="button" aria-label={`Remove style ${x.name}`} className="text-slate-400 hover:text-rose-600" onClick={() => onChange(items.filter((_, j) => j !== i))}>✕</button>
+          </div>
+        ))}
+      </div>
+      <form className="mt-2 flex gap-2" onSubmit={(e) => { e.preventDefault(); add(); }}>
+        <Input value={text} onChange={(e) => setText(e.target.value)} placeholder="e.g. Round neck, Polo, Half sleeve" className="max-w-xs" />
+        <Button type="submit" icon={LuPlus}>Add</Button>
+      </form>
+      <p className="mt-1 text-xs text-slate-500">Choices for the Style field when an order is created. An image is optional; without one, the garment's default image is shown.</p>
+    </div>
+  );
+}
+
+/** Add/remove list of names (styles, colours). */
+function NameList({ label, items, onChange, placeholder, hint }) {
+  const [text, setText] = useState('');
+  const add = () => {
+    const v = text.trim();
+    setText('');
+    if (!v || items.some((x) => x.toLowerCase() === v.toLowerCase())) return;
+    onChange([...items, v]);
+  };
+  return (
+    <div>
+      <p className="mb-1.5 text-[13px] font-medium text-slate-700">{label}</p>
+      <div className="flex flex-wrap gap-1.5">
+        {items.length === 0 && <span className="text-xs text-slate-400">None yet</span>}
+        {items.map((x) => (
+          <span key={x} className="inline-flex items-center gap-1.5 rounded-full bg-surface px-2.5 py-1 text-xs font-medium text-slate-700">
+            {x}
+            <button type="button" aria-label={`Remove ${x}`} className="text-slate-400 hover:text-rose-600" onClick={() => onChange(items.filter((y) => y !== x))}>✕</button>
+          </span>
+        ))}
+      </div>
+      <form className="mt-2 flex gap-2" onSubmit={(e) => { e.preventDefault(); add(); }}>
+        <Input value={text} onChange={(e) => setText(e.target.value)} placeholder={placeholder} className="max-w-xs" />
+        <Button type="submit" icon={LuPlus}>Add</Button>
+      </form>
+      {hint && <p className="mt-1 text-xs text-slate-500">{hint}</p>}
+    </div>
+  );
+}
+
+function GarmentTypes() {
+  const toast = useToast();
+  const { data, error, loading, reload } = useLoad(async () => {
+    const [types, charts, links, styles, colours, fdefs, fabrics] = await Promise.all([
+      list('garment_types', (q) => q.order('sort_order').order('name')),
+      list('size_charts', (q) => q.order('name')),
+      list('garment_type_size_charts'),
+      list('garment_type_styles', (q) => q.eq('is_active', true).order('sort_order').order('name')),
+      list('garment_type_colours', (q) => q.eq('is_active', true).order('sort_order').order('name')),
+      list('garment_type_fabric_defaults'),
+      list('fabrics', (q) => q.eq('is_active', true).order('name')),
+    ]);
+    return { types, charts, links, styles, colours, fdefs, fabrics };
+  }, []);
+  const [edit, setEdit] = useState(null);
+  const [busy, run] = useAction();
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const photoUrl = useSignedUrl(edit?.photo_path);
+  if (loading && !data) return <PageLoader />;
+  if (error) return <ErrorState error={error} onRetry={reload} />;
+  const chartName = (id) => data.charts.find((c) => c.id === id)?.name;
+
+  const openEdit = (t) => setEdit(t ? {
+    ...t,
+    default_size_chart_id: t.default_size_chart_id || '',
+    size_chart_ids: data.links.filter((l) => l.garment_type_id === t.id).map((l) => l.size_chart_id),
+    photo_path: t.photo_path || null,
+    styles: data.styles.filter((s) => s.garment_type_id === t.id).map((s) => ({ name: s.name, image_path: s.image_path || null })),
+    colours: data.colours.filter((c) => c.garment_type_id === t.id).map((c) => c.name),
+    fabric_defaults: data.fdefs.filter((d) => d.garment_type_id === t.id).map((d) => ({ fabric_id: d.fabric_id, default_consumption: String(d.default_consumption ?? ''), notes: d.notes || '' })),
+  } : {
+    name: '', code: '', description: '', default_size_chart_id: '', size_chart_ids: [], is_active: true, sort_order: 0,
+    photo_path: null, styles: [], colours: [], fabric_defaults: [],
+  });
+  const setFD = (i, patch) => setEdit({ ...edit, fabric_defaults: edit.fabric_defaults.map((d, j) => (j === i ? { ...d, ...patch } : d)) });
+
+  const uploadPhoto = async (file) => {
+    if (!file) return;
+    setPhotoBusy(true);
+    try {
+      const path = await uploadGarmentImage(file, 'garment-types');
+      setEdit((e) => ({ ...e, photo_path: path }));
+    } catch (e) { toast.error(e); } finally { setPhotoBusy(false); }
+  };
+
+  const save = () => run(async () => {
+    try {
+      const fabricIds = edit.fabric_defaults.filter((d) => d.fabric_id).map((d) => d.fabric_id);
+      if (new Set(fabricIds).size !== fabricIds.length) throw new Error('The same fabric is listed twice. Remove the duplicate row.');
+      await rpc('save_garment_type', { p: {
+        ...edit,
+        photo_path: edit.photo_path || null,
+        styles: edit.styles,
+        colours: edit.colours,
+        fabric_defaults: edit.fabric_defaults
+          .filter((d) => d.fabric_id)
+          .map((d) => ({ fabric_id: d.fabric_id, default_consumption: Number(d.default_consumption || 0), notes: d.notes || null })),
+      } });
+      toast.success('Garment type saved'); setEdit(null); reload({ silent: true });
+    } catch (e) { toast.error(e); }
+  });
+
+  return (
+    <Card title="Garment types" padded={false} actions={<Button size="sm" variant="primary" icon={LuPlus} onClick={() => openEdit(null)}>Add garment type</Button>}>
       <DataTable rows={data.types} empty="No garment types yet" columns={[
+        { key: 'photo', header: '', render: (t) => <GarmentThumb path={t.photo_path} /> },
         { key: 'name', header: 'Garment', render: (t) => <span className="font-medium">{t.name}{!t.is_active && <Badge className="ml-2">Inactive</Badge>}</span> },
         { key: 'code', header: 'Code', render: (t) => t.code || '—' },
+        { key: 'styles', header: 'Styles & colours', render: (t) => {
+          const st = data.styles.filter((s) => s.garment_type_id === t.id).length;
+          const co = data.colours.filter((c) => c.garment_type_id === t.id).length;
+          return `${st} style${st === 1 ? '' : 's'} · ${co} colour${co === 1 ? '' : 's'}`;
+        } },
         { key: 'default', header: 'Default size chart', render: (t) => chartName(t.default_size_chart_id) || '—' },
         { key: 'charts', header: 'Allowed charts', render: (t) => data.links.filter((l) => l.garment_type_id === t.id).map((l) => chartName(l.size_chart_id)).join(', ') || 'All' },
-        { key: 'x', header: '', align: 'right', render: (t) => <Button size="sm" variant="ghost" icon={LuPencil} onClick={() => setEdit({ ...t, default_size_chart_id: t.default_size_chart_id || '', size_chart_ids: data.links.filter((l) => l.garment_type_id === t.id).map((l) => l.size_chart_id) })}>Edit</Button> },
+        { key: 'x', header: '', align: 'right', render: (t) => <Button size="sm" variant="ghost" icon={LuPencil} onClick={() => openEdit(t)}>Edit</Button> },
       ]} />
-      <Modal open={Boolean(edit)} onClose={() => setEdit(null)} title={edit?.id ? 'Edit garment type' : 'New garment type'}
+      <Modal size="lg" open={Boolean(edit)} onClose={() => setEdit(null)} title={edit?.id ? 'Edit garment type' : 'New garment type'}
         footer={<><Button onClick={() => setEdit(null)}>Cancel</Button><Button variant="primary" loading={busy} onClick={save}>Save</Button></>}>
         {edit && (
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-5 sm:grid-cols-2">
             <Field label="Name" required><Input value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} autoFocus /></Field>
             <Field label="Code"><Input value={edit.code || ''} onChange={(e) => setEdit({ ...edit, code: e.target.value })} /></Field>
+            <Field label="Default photo" hint="Default image for this garment, shown across orders unless a style has its own image. PNG, JPG or WebP, under 2 MB." className="sm:col-span-2">
+              <div className="flex items-center gap-3">
+                {photoUrl ? <img src={photoUrl} alt="" className="size-20 rounded-md border border-line bg-white object-cover" /> : <span className="flex size-20 items-center justify-center rounded-md border border-dashed border-line text-xs text-slate-400">No photo</span>}
+                <label className={cx('inline-flex cursor-pointer items-center gap-2 rounded-md border border-line px-3 py-2 text-sm hover:bg-surface', photoBusy && 'opacity-50')}>
+                  <LuUpload className="size-4" /> {photoBusy ? 'Uploading…' : 'Upload photo'}
+                  <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" disabled={photoBusy} onChange={(e) => uploadPhoto(e.target.files?.[0])} />
+                </label>
+                {edit.photo_path && <Button size="sm" variant="ghost" onClick={() => setEdit({ ...edit, photo_path: null })}>Remove</Button>}
+              </div>
+            </Field>
             <Field label="Default size chart" className="sm:col-span-2">
               <Select value={edit.default_size_chart_id} onChange={(e) => setEdit({ ...edit, default_size_chart_id: e.target.value })} placeholder="None">
                 {data.charts.filter((c) => c.is_active).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
@@ -177,6 +373,34 @@ function GarmentTypes() {
                 ))}
               </div>
               <p className="mt-1 text-xs text-slate-500">If none are selected, all charts can be used.</p>
+            </div>
+            <div className="sm:col-span-2">
+<StyleList items={edit.styles} onChange={(styles) => setEdit({ ...edit, styles })} defaultPath={edit.photo_path} />
+            </div>
+            <div className="sm:col-span-2">
+              <NameList label="Colours" items={edit.colours} onChange={(colours) => setEdit({ ...edit, colours })} placeholder="e.g. White, Sky blue, Navy"
+                hint="Choices for the Colour field when an order is created." />
+            </div>
+            <div className="sm:col-span-2">
+              <p className="mb-1 text-[13px] font-medium text-slate-700">Default required fabric</p>
+              <p className="mb-2 text-xs text-slate-500">Pre-fills the Fabric step when this garment is added to an order. It can still be changed for each order.</p>
+              {edit.fabric_defaults.map((d, i) => {
+                const fab = data.fabrics.find((f) => f.id === d.fabric_id);
+                return (
+                  <div key={i} className="mb-2 grid gap-2 sm:grid-cols-[1.2fr_auto_1fr_auto] sm:items-center">
+                    <Select value={d.fabric_id} onChange={(e) => setFD(i, { fabric_id: e.target.value })} placeholder="Select fabric…">
+                      {data.fabrics.map((f) => <option key={f.id} value={f.id}>{f.name}{f.color ? ` (${f.color})` : ''}</option>)}
+                    </Select>
+                    <div className="flex items-center gap-1.5">
+                      <NumberInput value={d.default_consumption} onChange={(v) => setFD(i, { default_consumption: v })} className="w-24" aria-label="Default per piece" />
+                      <span className="whitespace-nowrap text-xs text-slate-500">{fab?.unit || 'unit'} / pc</span>
+                    </div>
+                    <Input value={d.notes} onChange={(e) => setFD(i, { notes: e.target.value })} placeholder="Used for, e.g. body and sleeves" />
+                    <IconButton icon={LuTrash2} label="Remove fabric" onClick={() => setEdit({ ...edit, fabric_defaults: edit.fabric_defaults.filter((_, j) => j !== i) })} />
+                  </div>
+                );
+              })}
+              <Button size="sm" icon={LuPlus} onClick={() => setEdit({ ...edit, fabric_defaults: [...edit.fabric_defaults, { fabric_id: '', default_consumption: '', notes: '' }] })}>Add fabric</Button>
             </div>
             <Field label="Description" className="sm:col-span-2"><Input value={edit.description || ''} onChange={(e) => setEdit({ ...edit, description: e.target.value })} /></Field>
             <Field label="Display order"><NumberInput integer value={edit.sort_order} onChange={(x) => setEdit({ ...edit, sort_order: x })} /></Field>
@@ -359,6 +583,7 @@ export default function SetupHome() {
     can('setup.manage') && { value: 'garments', label: 'Garment types' },
     can('setup.manage') && { value: 'sizes', label: 'Size charts' },
     can('setup.manage') && { value: 'payments', label: 'Payment methods' },
+    can('setup.manage') && { value: 'paydetails', label: 'Payment details' },
     can('inventory.manage') && { value: 'opening', label: 'Opening stock' },
     isOwner && { value: 'users', label: 'Users & permissions' },
   ];
@@ -371,6 +596,7 @@ export default function SetupHome() {
       {tab === 'garments' && <GarmentTypes />}
       {tab === 'sizes' && <SizeCharts />}
       {tab === 'payments' && <PaymentMethods />}
+      {tab === 'paydetails' && <PaymentDetails />}
       {tab === 'opening' && <OpeningStock />}
       {tab === 'users' && isOwner && <Users />}
     </>

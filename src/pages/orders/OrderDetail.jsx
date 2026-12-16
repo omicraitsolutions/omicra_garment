@@ -1,3 +1,4 @@
+import { pickGarmentImage } from '../../components/GarmentImage';
 import { useState } from 'react';
 import { LuBan, LuCircleCheck, LuPencil, LuPlus, LuTrash2 } from 'react-icons/lu';
 import { QtyGrid } from '../../components/forms';
@@ -5,7 +6,7 @@ import {
   Alert, Badge, Button, ConfirmDialog, Drawer, ErrorState, Field, Input, Menu, NumberInput, OrderStatusBadge, PageHeader,
   PageLoader, ProgressBar, Select, Tabs, useToast,
 } from '../../components/ui';
-import { rpc } from '../../lib/api';
+import { list, rpc } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { date, daysUntil, money, newClientRef, qty, toNumber } from '../../lib/format';
 import { useAction, useLoad } from '../../lib/hooks';
@@ -83,7 +84,34 @@ export default function OrderDetail({ orderId }) {
   const toast = useToast();
   const navigate = useNavigate();
   const [tab, setTab] = useSearchParam('tab', 'overview');
-  const { data, error, loading, reload } = useLoad(() => rpc('get_order_detail', { p_order_id: orderId }), [orderId]);
+  // get_order_detail is the main payload. Style/colour per garment line and the delivery
+  // confirmation status are read alongside it and merged in, so every tab sees them.
+  const { data, error, loading, reload } = useLoad(async () => {
+    const [detail, lines, dels, types, styleRows] = await Promise.all([
+      rpc('get_order_detail', { p_order_id: orderId }),
+      list('order_garments', (q) => q.eq('order_id', orderId), 'id, style, colour'),
+      list('v_deliveries', (q) => q.eq('order_id', orderId), 'id, delivery_status, delivered_confirmed_at'),
+      // Images are optional decoration: a failure here must never stop the order from opening.
+      list('garment_types', (q) => q, 'id, photo_path').catch(() => []),
+      list('garment_type_styles', (q) => q, 'garment_type_id, name, image_path').catch(() => []),
+    ]);
+    if (!detail?.order) return detail;
+    const lineById = Object.fromEntries(lines.map((x) => [x.id, x]));
+    const delById = Object.fromEntries(dels.map((x) => [x.id, x]));
+    const typeById = Object.fromEntries(types.map((x) => [x.id, x]));
+    return {
+      ...detail,
+      garments: detail.garments.map((g) => {
+        const style = lineById[g.id]?.style ?? null;
+        return {
+          ...g, style, colour: lineById[g.id]?.colour ?? null,
+          // style image first, then the garment type's default image, else none
+          image_path: pickGarmentImage(style, typeById[g.garment_type_id]?.photo_path, styleRows.filter((r) => r.garment_type_id === g.garment_type_id)),
+        };
+      }),
+      deliveries: detail.deliveries.map((d) => ({ ...d, delivery_status: delById[d.id]?.delivery_status ?? 'challan_issued', delivered_confirmed_at: delById[d.id]?.delivered_confirmed_at ?? null })),
+    };
+  }, [orderId]);
   const [dialog, setDialog] = useState(null);
 
   if (loading && !data) return <PageLoader />;
@@ -102,8 +130,8 @@ export default function OrderDetail({ orderId }) {
     { value: 'distribution', label: 'Distribution', count: sum('contractor_pending') },
     { value: 'stitching', label: 'Stitching', count: sum('inhouse_pending') },
     { value: 'qc', label: 'QC / Rework', count: sum('pending_qc') + sum('in_rework') + sum('rework_awaiting_qc') },
-    { value: 'finishing', label: 'Finishing' },
     { value: 'delivery', label: 'Delivery', count: sum('ready_to_deliver') },
+    { value: 'finishing', label: 'Finishing' },
     can('finance.view') && { value: 'financials', label: 'Financials' },
     { value: 'activity', label: 'Activity' },
   ];

@@ -5,6 +5,8 @@ import {
   Badge, Button, ButtonLink, Card, DataTable, ErrorState, KeyValue, OrderStatusBadge, PageHeader, PageLoader, ProgressBar, Stat, Tabs,
 } from '../../components/ui';
 import { list, one } from '../../lib/api';
+import WhatsAppMenu from '../../components/WhatsAppMenu';
+import { customerMessages } from '../../lib/whatsapp';
 import { useAuth } from '../../lib/auth';
 import { customerReceiptPdf } from '../../lib/documents';
 import { date, money, qty } from '../../lib/format';
@@ -39,6 +41,10 @@ export default function CustomerProfile({ customerId }) {
       <PageHeader back="/customers" title={c.name} meta={!c.is_active && <Badge>Inactive</Badge>} subtitle={[c.contact_person, c.phone, c.city].filter(Boolean).join(' · ')}
         actions={(
           <>
+            <WhatsAppMenu phone={c.phone} options={[
+              { label: 'Order received', text: customerMessages.orderCreated({ customer: c.contact_person || c.name, business: null }) },
+              { label: 'Thank you', text: customerMessages.thanks({ customer: c.contact_person || c.name, business: null }) },
+            ]} />
             {can('orders.create') && <Button icon={LuPencil} onClick={() => setEdit(true)}>Edit</Button>}
             {can('orders.create') && <ButtonLink to="/orders/new" variant="primary" icon={LuPlus}>New order</ButtonLink>}
           </>

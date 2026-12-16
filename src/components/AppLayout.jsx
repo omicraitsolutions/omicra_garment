@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import {
   LuBoxes, LuChartColumn, LuClipboardList, LuContact, LuEllipsis, LuFactory, LuHandshake,
-  LuLayoutDashboard, LuLogOut, LuSettings, LuUsers, LuWallet, LuX,
+  LuCircleHelp, LuLayoutDashboard, LuLogOut, LuSettings, LuUsers, LuWallet, LuX,
 } from 'react-icons/lu';
 import { useAuth } from '../lib/auth';
 import { Link, isActivePath, useLocation } from '../lib/router';
@@ -11,7 +11,7 @@ import { OmicraMark, PoweredByOmicra } from '../brand/Omicra';
 
 function navGroups(can, isOwner) {
   return [
-    { label: null, items: [{ to: '/', label: 'Dashboard', icon: LuLayoutDashboard, exact: true }] },
+    { label: null, items: [{ to: '/', label: 'Dashboard', icon: LuLayoutDashboard, exact: true }, { to: '/guide', label: 'User guide', icon: LuCircleHelp }] },
     {
       label: 'Operations',
       items: [

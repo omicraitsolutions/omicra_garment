@@ -113,7 +113,7 @@ export default function Reports() {
   const groups = [...new Set(available.map((r) => r.group))];
   return (
     <>
-      <PageHeader title="Reports" subtitle="Filter by date and party, then export to CSV or PDF" />
+      <PageHeader title="Reports" helpSection="reports" subtitle="Filter by date and party, then export to CSV or PDF" />
       <div className="grid gap-5 lg:grid-cols-[240px_1fr]">
         <nav className="space-y-4" aria-label="Reports">
           {groups.map((g) => (
