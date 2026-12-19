@@ -62,7 +62,7 @@ export default function Dashboard() {
 
   return (
     <>
-      <PageHeader
+      <PageHeader helpSection="dashboard" tour="welcome"
         title={`Good ${new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 17 ? 'afternoon' : 'evening'}, ${(profile?.full_name || '').split(' ')[0] || 'there'}`}
         subtitle="Today's view of orders, production and balances"
         actions={can('orders.create') && <ButtonLink to="/orders/new" variant="primary" icon={LuPlus}>New order</ButtonLink>}

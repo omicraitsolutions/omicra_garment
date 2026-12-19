@@ -139,7 +139,7 @@ export default function OrderDetail({ orderId }) {
 
   return (
     <>
-      <PageHeader back="/orders" title={o.order_no}
+      <PageHeader back="/orders" title={o.order_no} helpSection="order-overview" tour="order"
         meta={<><OrderStatusBadge status={o.status} />{o.is_overdue && <Badge tone="red">{-d} days overdue</Badge>}</>}
         subtitle={(
           <span>
@@ -180,7 +180,7 @@ export default function OrderDetail({ orderId }) {
 
       {o.status === 'cancelled' && <Alert tone="error" className="mb-4" title="This order is cancelled">{data.order_meta?.cancel_reason}</Alert>}
 
-      <Tabs tabs={tabs} value={tab} onChange={setTab} className="mb-5" />
+      <div data-tour="order-tabs"><Tabs tabs={tabs} value={tab} onChange={setTab} className="mb-5" /></div>
 
       {tab === 'overview' && <Overview {...props} />}
       {tab === 'cutting' && <Cutting {...props} />}

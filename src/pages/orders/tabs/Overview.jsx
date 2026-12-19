@@ -107,7 +107,7 @@ export default function Overview({ detail }) {
         </Alert>
       )}
 
-      <Card title="Where the pieces are now" subtitle="Each phase shows the pieces sitting in it right now" padded={false}>
+      <div data-tour="order-where"><Card title="Where the pieces are now" subtitle="Each phase shows the pieces sitting in it right now" padded={false}>
         <DataTable rowKey="phase" rows={phaseRows(lots)} columns={[
           { key: 'phase', header: 'Phase', render: (r) => <span className="font-medium">{r.phase}</span> },
           { key: 'now', header: 'Pieces now', align: 'right', render: (r) => <b className="num">{qty(r.now)}</b> },
@@ -116,7 +116,7 @@ export default function Overview({ detail }) {
         <div className="border-t border-line px-4 py-2.5 text-[13px] text-slate-600">
           Finishing &amp; packaging: {lots.every((l) => l.finishing_completed_at) ? <b className="text-emerald-700">closed for all garments</b> : <b className="text-amber-700">open</b>}
         </div>
-      </Card>
+      </Card></div>
 
       {lots.map((l) => (
         <Card key={l.lot_id} title={<LotTitle lot={l} />} padded={false}>

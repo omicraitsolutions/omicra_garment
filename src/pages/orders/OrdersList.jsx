@@ -89,8 +89,8 @@ export default function OrdersList() {
 
   return (
     <>
-      <PageHeader title="Orders" subtitle="Customer orders and their production progress"
-        actions={can('orders.create') && <ButtonLink to="/orders/new" variant="primary" icon={LuPlus}>New order</ButtonLink>} />
+      <PageHeader title="Orders" helpSection="orders" tour="orders" subtitle="Customer orders and their production progress"
+        actions={can('orders.create') && <span data-tour="new-order-btn"><ButtonLink to="/orders/new" variant="primary" icon={LuPlus}>New order</ButtonLink></span>} />
       <Toolbar>
         <SearchInput value={search} onChange={setSearch} placeholder="Search order, customer or garment" className="sm:w-80" />
         <Select value={status} onChange={(e) => setStatus(e.target.value)} className="sm:w-60" aria-label="Status filter">

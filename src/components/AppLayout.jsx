@@ -6,6 +6,7 @@ import {
 import { useAuth } from '../lib/auth';
 import { Link, isActivePath, useLocation } from '../lib/router';
 import { cx } from './ui';
+import TourHost from './Tour';
 import InstallButton from '../pwa/InstallButton';
 import { OmicraMark, PoweredByOmicra } from '../brand/Omicra';
 
@@ -39,6 +40,9 @@ function navGroups(can, isOwner) {
   ].filter((g) => g.items.length);
 }
 
+/** Marks sidebar items so the guided tour can point at them. */
+const tourKey = (to) => (to === '/' ? 'nav-home' : `nav-${to.slice(1)}`);
+
 function initials(name) {
   return (name || '?').split(/\s+/).map((p) => p[0]).slice(0, 2).join('').toUpperCase();
 }
@@ -71,14 +75,14 @@ export default function AppLayout({ children }) {
         </div>
         <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5" aria-label="Main">
           {groups.map((g) => (
-            <div key={g.label || 'main'}>
+            <div key={g.label || 'main'} data-tour={g.label === 'People' ? 'nav-people' : g.label === 'Business' ? 'nav-business' : undefined}>
               {g.label && <p className="px-2.5 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">{g.label}</p>}
               <ul className="space-y-0.5">
                 {g.items.map((i) => {
                   const active = isActivePath(pathname, i.to, i.exact);
                   return (
                     <li key={i.to}>
-                      <Link to={i.to} aria-current={active ? 'page' : undefined}
+                      <Link to={i.to} aria-current={active ? 'page' : undefined} data-tour={tourKey(i.to)}
                         className={cx('flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm transition-colors',
                           active ? 'bg-white text-navy-900 font-medium shadow-xs ring-1 ring-line' : 'text-slate-600 hover:bg-white hover:text-slate-900')}>
                         <i.icon className={cx('size-4.5', active ? 'text-navy-800' : 'text-slate-400')} />
@@ -119,6 +123,7 @@ export default function AppLayout({ children }) {
         </div>
       </header>
 
+      <TourHost />
       <main className="min-w-0 flex-1 lg:pl-60">
         <div className="mx-auto max-w-[1400px] px-4 pb-28 pt-5 sm:px-6 lg:px-8 lg:pb-12 lg:pt-7">{children}</div>
       </main>

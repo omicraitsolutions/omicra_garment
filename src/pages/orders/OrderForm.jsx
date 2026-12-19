@@ -379,9 +379,9 @@ export default function OrderForm({ orderId }) {
 
   return (
     <div className="mx-auto max-w-5xl">
-      <PageHeader title={editing ? `Edit ${detail.data.order.order_no}` : 'New order'} back={editing ? `/orders/${orderId}` : '/orders'}
+      <PageHeader title={editing ? `Edit ${detail.data.order.order_no}` : 'New order'} helpSection="orders" tour={editing ? undefined : 'neworder'} back={editing ? `/orders/${orderId}` : '/orders'}
         subtitle={editing ? (started ? 'Production has started — only dates, remarks and pricing terms can be changed.' : 'Production has not started — everything can still be changed.') : 'Customer, garments, fabric and pricing'} />
-      <StepNav steps={steps} step={step} setStep={setStep} canGo={canGo} />
+      <div data-tour="order-steps"><StepNav steps={steps} step={step} setStep={setStep} canGo={canGo} /></div>
 
       {errors.length > 0 && (
         <Alert tone="error" className="mb-4" title="Please fix the following">

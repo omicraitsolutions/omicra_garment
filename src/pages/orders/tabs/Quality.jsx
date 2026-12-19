@@ -8,7 +8,7 @@ import { rpc } from '../../../lib/api';
 import { useAuth } from '../../../lib/auth';
 import { date, lotLabel, newClientRef, today, toNumber } from '../../../lib/format';
 import { useAction } from '../../../lib/hooks';
-import { allLots, garmentLabel, isWorkable, LotTitle, LotWithThumb } from './common';
+import { allLots, GarmentTypeSplit, garmentLabel, isWorkable, LotTitle, LotWithThumb } from './common';
 
 const n = toNumber;
 
@@ -163,7 +163,7 @@ export default function Quality({ detail, refresh }) {
         )}
       </Card>
 
-      {lots.map((l) => (
+      <GarmentTypeSplit lots={lots}>{(shownLots) => shownLots.map((l) => (
         <Card key={l.lot_id} padded={false} title={<LotTitle lot={l} />}
           actions={workable && <Button size="sm" variant="primary" icon={LuClipboardList} disabled={l.pending_qc <= 0} onClick={() => setQc({ lot: l, stage: 'fresh' })}>Record QC</Button>}>
           <DataTable dense rowKey="lot_size_id" rows={l.sizes} columns={[
@@ -177,7 +177,7 @@ export default function Quality({ detail, refresh }) {
             { key: 'rejected', header: 'Rejected', align: 'right' },
           ]} />
         </Card>
-      ))}
+      ))}</GarmentTypeSplit>
 
       <Card title="QC history" padded={false}>
         <DataTable rows={[...detail.qc_checks].reverse()} empty="No QC recorded yet" columns={[

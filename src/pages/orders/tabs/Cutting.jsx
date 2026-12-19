@@ -8,7 +8,7 @@ import { generateCuttingChallan } from '../../../lib/documents';
 import { useAuth } from '../../../lib/auth';
 import { dateTime, lotLabel, newClientRef, qty, today, toNumber } from '../../../lib/format';
 import { useAction } from '../../../lib/hooks';
-import { allLots, isWorkable, LotTitle, PdfButtons, SizeChips } from './common';
+import { allLots, GarmentTypeSplit, isWorkable, LotTitle, PdfButtons, SizeChips } from './common';
 
 function FabricMoveModal({ open, onClose, lot, task, mode, onDone }) {
   const toast = useToast();
@@ -129,7 +129,7 @@ export default function Cutting({ detail, refresh }) {
   return (
     <div className="space-y-4">
       <Alert tone="info">A garment becomes available for distribution only when <b>all</b> its fabric cutting tasks are complete. Other garments continue independently.</Alert>
-      {lots.map((l) => (
+      <GarmentTypeSplit lots={lots}>{(shownLots) => shownLots.map((l) => (
         <Card key={l.lot_id} padded={false}
           title={<LotTitle lot={l} right={l.cutting_completed_at ? <Badge tone="green"><LuCheck className="size-3" /> Cut {dateTime(l.cutting_completed_at)}</Badge> : <Badge tone="amber">{l.tasks_done}/{l.tasks_total} tasks done</Badge>} />}
           actions={(
@@ -179,7 +179,7 @@ export default function Cutting({ detail, refresh }) {
             ) },
           ]} />
         </Card>
-      ))}
+      ))}</GarmentTypeSplit>
 
       <FabricMoveModal open={Boolean(move)} onClose={() => setMove(null)} lot={move?.lot} task={move?.task} mode={move?.mode} onDone={refresh} />
       <WriteoffModal open={Boolean(writeoff)} onClose={() => setWriteoff(null)} lot={writeoff} onDone={refresh} />

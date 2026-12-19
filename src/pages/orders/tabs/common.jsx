@@ -105,3 +105,53 @@ export function SizeChips({ items, valueKey = 'quantity' }) {
     </span>
   );
 }
+
+/* Garment type selection, shared by the Cutting, Distribution, QC and Finishing tabs. */
+let rememberedTypeId = null;
+
+/** One row per garment type (styles of the same type are not repeated), in order of first appearance. */
+export function garmentTypesOf(lots) {
+  const seen = new Map();
+  lots.forEach((l) => {
+    const key = l.garment_type_id ?? l.garment_name;
+    if (!seen.has(key)) seen.set(key, { key, name: l.garment_name, lots: 0, pieces: 0 });
+    seen.get(key).lots += 1;
+  });
+  return [...seen.values()];
+}
+
+/**
+ * Left-hand garment type list with the lots of the chosen type on the right.
+ * `children(shownLots)` renders the usual per-style cards for just that type.
+ * The choice is remembered while you move between tabs of the same order.
+ */
+export function GarmentTypeSplit({ lots, children }) {
+  const types = useMemo(() => garmentTypesOf(lots), [lots]);
+  const [chosen, setChosen] = useState(rememberedTypeId);
+  const active = types.find((t) => String(t.key) === String(chosen)) || types[0];
+  if (!active) return null;
+  const pick = (key) => { rememberedTypeId = key; setChosen(key); };
+  const shown = lots.filter((l) => String(l.garment_type_id ?? l.garment_name) === String(active.key));
+  return (
+    <div className="grid gap-4 lg:grid-cols-[200px_minmax(0,1fr)]">
+      <nav aria-label="Garment types" className="lg:sticky lg:top-4 lg:max-h-[calc(100vh-6rem)] lg:self-start lg:overflow-y-auto">
+        <p className="mb-1.5 hidden px-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400 lg:block">Garment types</p>
+        <ul className="flex gap-1.5 overflow-x-auto pb-1 lg:flex-col lg:gap-0.5 lg:overflow-visible lg:pb-0">
+          {types.map((t) => {
+            const on = t.key === active.key;
+            return (
+              <li key={t.key} className="shrink-0">
+                <button type="button" onClick={() => pick(t.key)} aria-current={on ? 'true' : undefined}
+                  className={`flex w-full items-center justify-between gap-3 whitespace-nowrap rounded-lg border px-3 py-2 text-left text-sm lg:whitespace-normal ${on ? 'border-navy-900 bg-navy-900 font-semibold text-white' : 'border-line bg-white text-slate-700 hover:bg-surface'}`}>
+                  <span className="min-w-0 truncate">{t.name}</span>
+                  <span className={`shrink-0 rounded-full px-1.5 text-xs ${on ? 'bg-white/20 text-white' : 'bg-surface text-slate-500'}`}>{t.lots}</span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </nav>
+      <div className="min-w-0 space-y-4">{children(shown)}</div>
+    </div>
+  );
+}

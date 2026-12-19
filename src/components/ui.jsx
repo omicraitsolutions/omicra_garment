@@ -327,7 +327,7 @@ export function HelpLink({ section, label = 'How this works' }) {
   );
 }
 
-export function PageHeader({ title, subtitle, back, actions, meta, helpSection }) {
+export function PageHeader({ title, subtitle, back, actions, meta, helpSection, tour }) {
   const navigate = useNavigate();
   return (
     <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -342,6 +342,10 @@ export function PageHeader({ title, subtitle, back, actions, meta, helpSection }
           <h1 className="text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">{title}</h1>
           {meta}
           {helpSection && <HelpLink section={helpSection} label="Help for this page" />}
+          {tour && (
+            <button type="button" onClick={() => { const p = new URLSearchParams(window.location.search); p.set('tour', tour); navigate(`${window.location.pathname}?${p.toString()}`); }}
+              className="rounded-full border border-line px-2.5 py-1 text-xs font-medium text-slate-500 hover:text-navy-800">Page tour</button>
+          )}
         </div>
         {subtitle && <p className="mt-1 text-sm text-slate-500">{subtitle}</p>}
       </div>

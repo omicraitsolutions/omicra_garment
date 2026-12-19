@@ -1,7 +1,8 @@
-import { useEffect } from 'react';
-import { LuChevronRight } from 'react-icons/lu';
+import { useEffect, useMemo, useState } from 'react';
+import { LuChevronRight, LuChevronLeft, LuSearch, LuPlay, LuLightbulb, LuTriangleAlert, LuX } from 'react-icons/lu';
 import { PageHeader } from '../../components/ui';
-import { useSearchParam } from '../../lib/router';
+import { useNavigate, useSearchParam } from '../../lib/router';
+import { Shot } from './screens';
 
 /*
  * The User guide. Each section has a stable id, used by the help icons on each page
@@ -327,6 +328,48 @@ export const GUIDE_SECTIONS = [
   },
 ];
 
+
+/* ---- Extras layered on the content above: groups, lead text, screens, tips and tours ---- */
+const GROUPS = [
+  { name: 'Basics', ids: ['getting-started', 'dashboard'] },
+  { name: 'Orders and production', ids: ['orders', 'order-overview', 'cutting', 'distribution', 'stitching', 'qc-rework', 'finishing', 'delivery', 'financials', 'activity'] },
+  { name: 'People and money', ids: ['production', 'contractors', 'customers', 'employees', 'inventory', 'finance', 'reports'] },
+  { name: 'Setup and tips', ids: ['setup', 'whatsapp', 'cancel-explained', 'glossary'] },
+];
+
+const JOURNEY = [
+  ['orders', 'Order'], ['cutting', 'Cutting'], ['distribution', 'Distribution'], ['stitching', 'Stitching'],
+  ['qc-rework', 'QC'], ['finishing', 'Finishing'], ['delivery', 'Delivery'], ['financials', 'Payment'],
+];
+
+const EXTRAS = {
+  'getting-started': { lead: 'Sign in, learn what your role can do, and take the 1-minute tour.', tour: { to: '/?tour=welcome', label: 'Take the welcome tour' },
+    tip: 'Press "Page tour" at the top of any page for a short walkthrough of that page.' },
+  dashboard: { lead: 'Your day at a glance: what is late, what is due and where the money stands.', shots: ['dashboard'], tour: { to: '/?tour=welcome', label: 'Tour the dashboard and menu' } },
+  orders: { lead: 'Create an order in five steps. Everything later in production starts from what you enter here.', shots: ['new-order', 'new-order-payment'],
+    tour: { to: '/orders/new?tour=neworder', label: 'Walk through a new order' },
+    warn: 'After production starts you cannot change garments or quantities. Use Add quantity for more.' },
+  'order-overview': { lead: 'One screen that tells you where every piece is and what is stopping the order from being completed.', shots: ['overview'], tour: { to: '/orders', label: 'Open Orders, then press Page tour inside an order' } },
+  cutting: { lead: 'Issue fabric, cut, and hand the cutting master a printed list.', shots: ['cutting'], warn: 'Cutting cannot be marked complete until the fabric issued covers the requirement.' },
+  distribution: { lead: 'Send cut pieces to contractors or your own employees, with the customer price beside the contractor rate.', shots: ['distribution'] },
+  stitching: { lead: 'Contractor work, allocated work and directly recorded in-house work, in that order.', shots: ['stitching'], tip: 'Create a combination while recording work if the set you need does not exist yet.' },
+  delivery: { lead: 'Issue a challan, then confirm delivery only when the customer really has the garments.', shots: ['delivery', 'whatsapp'], warn: 'Creating a challan does not mean delivered. Press Mark as delivered afterwards.' },
+  setup: { lead: 'Configure garment types, styles, colours, photos, payment details and users.', shots: ['setup-garments'], tip: 'A style image wins over the garment photo. With neither, a plain placeholder is shown.' },
+  whatsapp: { lead: 'Ready-made messages that open in WhatsApp. You check and press Send.', shots: ['whatsapp'] },
+};
+
+const textOf = (s) => [s.title, s.screen, EXTRAS[s.id]?.lead || '', ...s.blocks.flatMap((b) => [b.p || '', ...(b.ul || []), ...(b.steps || []), ...(b.table || []).flat()])].join(' ').toLowerCase();
+
+function Callout({ kind, children }) {
+  const warn = kind === 'warn';
+  const Icon = warn ? LuTriangleAlert : LuLightbulb;
+  return (
+    <div className={`flex gap-2.5 rounded-lg border px-3.5 py-2.5 text-sm leading-relaxed ${warn ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-sky-200 bg-sky-50 text-sky-900'}`}>
+      <Icon className="mt-0.5 size-4 shrink-0" /><span><b>{warn ? 'Remember: ' : 'Tip: '}</b>{children}</span>
+    </div>
+  );
+}
+
 function Blocks({ blocks }) {
   return blocks.map((b, i) => {
     if (b.p) return <p key={i} className="text-sm leading-relaxed text-slate-700">{b.p}</p>;
@@ -339,8 +382,13 @@ function Blocks({ blocks }) {
     }
     if (b.steps) {
       return (
-        <ol key={i} className="ml-5 list-decimal space-y-1.5 text-sm leading-relaxed text-slate-700">
-          {b.steps.map((x) => <li key={x}>{x}</li>)}
+        <ol key={i} className="space-y-2.5 text-sm leading-relaxed text-slate-700">
+          {b.steps.map((x, n) => (
+            <li key={x} className="flex gap-3">
+              <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-full bg-navy-900 text-xs font-semibold text-white">{n + 1}</span>
+              <span>{x}</span>
+            </li>
+          ))}
         </ol>
       );
     }
@@ -366,6 +414,12 @@ function Blocks({ blocks }) {
 
 export default function UserGuide() {
   const [section, setSection] = useSearchParam('section', '');
+  const [q, setQ] = useState('');
+  const navigate = useNavigate();
+
+  const query = q.trim().toLowerCase();
+  const visible = useMemo(() => GUIDE_SECTIONS.filter((s) => !query || textOf(s).includes(query)), [query]);
+  const order = GUIDE_SECTIONS.map((s) => s.id);
 
   useEffect(() => {
     if (!section) return;
@@ -373,36 +427,101 @@ export default function UserGuide() {
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [section]);
 
+  const go = (id) => { setQ(''); setSection(id); setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 0); };
+
   return (
     <div>
-      <PageHeader title="User guide" subtitle="How every screen and action works, in the order you would use them." />
-      <div className="grid gap-6 lg:grid-cols-[240px_minmax(0,1fr)]">
-        <nav aria-label="Guide contents" className="lg:sticky lg:top-4 lg:self-start">
-          <ol className="space-y-0.5 text-sm">
-            {GUIDE_SECTIONS.map((s, i) => (
-              <li key={s.id}>
-                <button type="button" onClick={() => setSection(s.id)}
-                  className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-surface ${section === s.id ? 'bg-navy-50 font-medium text-navy-900' : 'text-slate-600'}`}>
-                  <span className="w-5 shrink-0 text-xs text-slate-400">{i + 1}</span>
-                  {s.title}
+      <PageHeader title="User guide" subtitle="Learn the app by screen, with annotated pictures and guided tours." />
+
+      <div className="mb-6 overflow-hidden rounded-2xl bg-navy-900 p-5 text-white sm:p-7">
+        <h2 className="text-xl font-semibold sm:text-2xl">New here? Start with a 1-minute tour.</h2>
+        <p className="mt-1 max-w-2xl text-sm text-navy-100/90">The tour points at the real buttons on the real screen. You can also open a page and press <b>Page tour</b> in its header at any time.</p>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button type="button" onClick={() => navigate('/?tour=welcome')} className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3.5 py-2 text-sm font-semibold text-navy-900 hover:bg-amber-300"><LuPlay className="size-4" />Welcome tour</button>
+          <button type="button" onClick={() => navigate('/orders/new?tour=neworder')} className="rounded-lg border border-white/30 px-3.5 py-2 text-sm font-medium hover:bg-white/10">Creating an order</button>
+          <button type="button" onClick={() => navigate('/orders?tour=orders')} className="rounded-lg border border-white/30 px-3.5 py-2 text-sm font-medium hover:bg-white/10">Finding orders</button>
+        </div>
+        <div className="relative mt-5 max-w-xl">
+          <LuSearch className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search the guide: challan, UPI, shortage, WhatsApp"
+            aria-label="Search the guide" className="w-full rounded-lg border-0 bg-white py-2.5 pl-9 pr-9 text-sm text-slate-900 placeholder:text-slate-400" />
+          {q && <button type="button" aria-label="Clear search" onClick={() => setQ('')} className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700"><LuX className="size-4" /></button>}
+        </div>
+      </div>
+
+      {!query && (
+        <div className="mb-6 rounded-xl border border-line bg-white p-4 shadow-sm">
+          <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500">The life of an order. Click a stage.</p>
+          <ol className="flex flex-wrap items-center gap-y-2">
+            {JOURNEY.map(([id, label], i) => (
+              <li key={id} className="flex items-center">
+                <button type="button" onClick={() => go(id)} className="flex items-center gap-2 rounded-full border border-slate-200 bg-surface px-3 py-1.5 text-sm font-medium text-slate-700 hover:border-navy-900 hover:text-navy-900">
+                  <span className="grid size-5 place-items-center rounded-full bg-navy-900 text-[11px] text-white">{i + 1}</span>{label}
                 </button>
+                {i < JOURNEY.length - 1 && <LuChevronRight className="mx-1 size-4 text-slate-300" />}
               </li>
             ))}
           </ol>
+        </div>
+      )}
+
+      <div className="grid gap-6 lg:grid-cols-[240px_minmax(0,1fr)]">
+        <nav aria-label="Guide contents" className="lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:self-start lg:overflow-y-auto">
+          {GROUPS.map((g) => {
+            const items = g.ids.map((id) => GUIDE_SECTIONS.find((s) => s.id === id)).filter((s) => s && visible.includes(s));
+            if (!items.length) return null;
+            return (
+              <div key={g.name} className="mb-4">
+                <p className="px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">{g.name}</p>
+                <ul className="space-y-0.5 text-sm">
+                  {items.map((s) => (
+                    <li key={s.id}>
+                      <button type="button" onClick={() => go(s.id)}
+                        className={`flex w-full items-center rounded-md px-2.5 py-1.5 text-left hover:bg-surface ${section === s.id ? 'bg-navy-50 font-medium text-navy-900' : 'text-slate-600'}`}>
+                        {s.title}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })}
         </nav>
 
         <div className="space-y-6">
-          {GUIDE_SECTIONS.map((s, i) => (
-            <section key={s.id} id={s.id} className="scroll-mt-20 rounded-xl border border-line bg-white p-5 shadow-sm">
-              <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                <h2 className="text-lg font-semibold text-slate-900">{i + 1}. {s.title}</h2>
-                <span className="inline-flex items-center gap-1 text-xs text-slate-500"><LuChevronRight className="size-3" />{s.screen}</span>
-              </div>
-              <div className="space-y-3">
-                <Blocks blocks={s.blocks} />
-              </div>
-            </section>
-          ))}
+          {query && <p className="text-sm text-slate-500">{visible.length ? `${visible.length} section${visible.length === 1 ? '' : 's'} match "${q.trim()}"` : `Nothing matches "${q.trim()}". Try a shorter word.`}</p>}
+          {visible.map((s) => {
+            const x = EXTRAS[s.id] || {};
+            const idx = order.indexOf(s.id);
+            const prev = GUIDE_SECTIONS[idx - 1];
+            const next = GUIDE_SECTIONS[idx + 1];
+            return (
+              <section key={s.id} id={s.id} className="scroll-mt-20 rounded-xl border border-line bg-white p-5 shadow-sm sm:p-6">
+                <div className="mb-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <h2 className="text-lg font-semibold text-slate-900">{idx + 1}. {s.title}</h2>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-surface px-2.5 py-0.5 text-xs text-slate-500"><LuChevronRight className="size-3" />{s.screen}</span>
+                </div>
+                {x.lead && <p className="mb-4 text-[15px] text-slate-600">{x.lead}</p>}
+                <div className="space-y-4">
+                  {(x.shots || []).map((id) => <Shot key={id} id={id} />)}
+                  <Blocks blocks={s.blocks} />
+                  {x.tip && <Callout kind="tip">{x.tip}</Callout>}
+                  {x.warn && <Callout kind="warn">{x.warn}</Callout>}
+                  {x.tour && (
+                    <button type="button" onClick={() => navigate(x.tour.to)} className="inline-flex items-center gap-1.5 rounded-lg bg-navy-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-navy-800">
+                      <LuPlay className="size-4" />{x.tour.label}
+                    </button>
+                  )}
+                </div>
+                {!query && (
+                  <div className="mt-5 flex justify-between gap-3 border-t border-line pt-3 text-sm">
+                    {prev ? <button type="button" onClick={() => go(prev.id)} className="inline-flex items-center gap-1 text-slate-500 hover:text-navy-900"><LuChevronLeft className="size-4" />{prev.title}</button> : <span />}
+                    {next ? <button type="button" onClick={() => go(next.id)} className="inline-flex items-center gap-1 text-slate-500 hover:text-navy-900">{next.title}<LuChevronRight className="size-4" /></button> : <span />}
+                  </div>
+                )}
+              </section>
+            );
+          })}
         </div>
       </div>
     </div>
