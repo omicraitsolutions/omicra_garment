@@ -83,6 +83,7 @@ export function relativeTime(d) {
 export function lotLabel(lot) {
   if (!lot) return '';
   const name = lot.garment_name || '';
+  if (lot.lot_kind === 'custom') return `${name} · Custom measurements`;
   return lot.lot_kind === 'additional' ? `${name} · Additional #${lot.lot_no - 1}` : name;
 }
 

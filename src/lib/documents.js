@@ -15,6 +15,34 @@ function findLot(detail, lotId) {
   return {};
 }
 
+/** Custom measurement entries (name + measurements) for the given pieces of a custom lot. Loaded when the detail lacks them. */
+async function customEntriesFor(detail, pieces) {
+  // pieces: [{ garmentId, label }]
+  if (!pieces.length) return [];
+  let rows = detail.customMeasurements;
+  if (!rows) rows = await list('order_custom_measurements', (q) => q.eq('order_id', detail.order.id).order('sort_order')).catch(() => []);
+  const out = [];
+  pieces.forEach((p) => {
+    const e = rows.find((r) => r.order_garment_id === p.garmentId && r.lot_size_label === p.label);
+    if (e && !out.includes(e)) out.push(e);
+  });
+  return out;
+}
+
+/** Prints each individually measured piece with its name and measurements, so nobody needs another screen. */
+function customSection(doc, entries) {
+  if (!entries.length) return;
+  doc.heading('Custom measurements (made to individual measurements)');
+  doc.table({
+    columns: [{ header: 'Person / reference', w: 2.2, bold: true }, { header: 'Measurements', w: 6 }],
+    rows: entries.map((e) => [
+      e.person_name,
+      ((e.measurements || []).filter((m) => m.value !== '' && m.value != null).map((m) => `${m.label}: ${m.value}`).join(',   ') || 'No measurements entered')
+        + (e.notes ? `\nNote: ${e.notes}` : ''),
+    ]),
+  });
+}
+
 /** Contractor job-work challan for one distribution. */
 export async function jobChallanPdf(settings, detail, dist, { showRate } = {}) {
   const contractor = await one('contractors', (q) => q.eq('id', dist.contractor_id));
@@ -34,6 +62,7 @@ export async function jobChallanPdf(settings, detail, dist, { showRate } = {}) {
     rows,
     totals: ['Total', qty(tot[0]), qty(tot[1]), qty(tot[2]), qty(tot[0] - tot[1] - tot[2])],
   });
+  if (lot?.lot_kind === 'custom') customSection(doc, await customEntriesFor(detail, items.filter((i) => i.quantity > 0).map((i) => ({ garmentId: garment?.id, label: i.size_label }))));
   if (garment?.fabrics?.length) {
     doc.heading('Fabric / cut-piece details');
     doc.table({
@@ -70,6 +99,7 @@ export async function generateCuttingChallan(settings, detail, lotId, { masterNa
     rows: sizes.map((s) => [s.size_label, qty(s.ordered), qty(s.cut_qty), qty(s.ordered - s.cut_qty)]),
     totals: ['Total', qty(sizes.reduce((t, s) => t + s.ordered, 0)), qty(sizes.reduce((t, s) => t + s.cut_qty, 0)), qty(sizes.reduce((t, s) => t + (s.ordered - s.cut_qty), 0))],
   });
+  if (lot.lot_kind === 'custom') customSection(doc, await customEntriesFor(detail, sizes.map((x) => ({ garmentId: garment?.id, label: x.size_label }))));
   if (lot.fabric_status?.length) {
     doc.heading('Fabric');
     doc.table({
@@ -96,6 +126,8 @@ export async function deliveryChallanPdf(settings, detail, delivery) {
     rows: items.map((i) => [lotLabel(i), i.size_label, qty(i.quantity)]),
     totals: ['Total', '', qty(items.reduce((s, i) => s + i.quantity, 0))],
   });
+  const customPieces = items.map((i) => ({ i, f: findLot(detail, i.lot_id) })).filter((x) => x.f.lot?.lot_kind === 'custom').map((x) => ({ garmentId: x.f.garment.id, label: x.i.size_label }));
+  customSection(doc, await customEntriesFor(detail, customPieces));
   // order-level status per garment lot
   const lots = detail.garments.flatMap((g) => g.lots);
   doc.heading('Order status after this delivery');

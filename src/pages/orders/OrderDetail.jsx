@@ -20,7 +20,7 @@ import Finishing from './tabs/Finishing';
 import Delivery from './tabs/Delivery';
 import Financials from './tabs/Financials';
 import Activity from './tabs/Activity';
-import { allLots } from './tabs/common';
+import { allLots, ScopeLayout } from './tabs/common';
 
 function AddQuantityDrawer({ open, onClose, detail, onDone }) {
   const toast = useToast();
@@ -87,13 +87,14 @@ export default function OrderDetail({ orderId }) {
   // get_order_detail is the main payload. Style/colour per garment line and the delivery
   // confirmation status are read alongside it and merged in, so every tab sees them.
   const { data, error, loading, reload } = useLoad(async () => {
-    const [detail, lines, dels, types, styleRows] = await Promise.all([
+    const [detail, lines, dels, types, styleRows, customRows] = await Promise.all([
       rpc('get_order_detail', { p_order_id: orderId }),
       list('order_garments', (q) => q.eq('order_id', orderId), 'id, style, colour'),
       list('v_deliveries', (q) => q.eq('order_id', orderId), 'id, delivery_status, delivered_confirmed_at'),
       // Images are optional decoration: a failure here must never stop the order from opening.
       list('garment_types', (q) => q, 'id, photo_path').catch(() => []),
       list('garment_type_styles', (q) => q, 'garment_type_id, name, image_path').catch(() => []),
+      list('order_custom_measurements', (q) => q.eq('order_id', orderId).order('sort_order')).catch(() => []),
     ]);
     if (!detail?.order) return detail;
     const lineById = Object.fromEntries(lines.map((x) => [x.id, x]));
@@ -101,6 +102,10 @@ export default function OrderDetail({ orderId }) {
     const typeById = Object.fromEntries(types.map((x) => [x.id, x]));
     return {
       ...detail,
+      customMeasurements: customRows.map((c) => {
+        const g = detail.garments.find((x) => x.id === c.order_garment_id);
+        return { ...c, garment_name: g?.garment_name, style: lineById[c.order_garment_id]?.style ?? null, colour: lineById[c.order_garment_id]?.colour ?? null };
+      }),
       garments: detail.garments.map((g) => {
         const style = lineById[g.id]?.style ?? null;
         return {
@@ -180,15 +185,15 @@ export default function OrderDetail({ orderId }) {
 
       {o.status === 'cancelled' && <Alert tone="error" className="mb-4" title="This order is cancelled">{data.order_meta?.cancel_reason}</Alert>}
 
-      <div data-tour="order-tabs"><Tabs tabs={tabs} value={tab} onChange={setTab} className="mb-5" /></div>
+      <div data-tour="order-tabs" className="sticky top-0 z-30 -mx-4 mb-5 bg-white px-4 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8"><Tabs tabs={tabs} value={tab} onChange={setTab} /></div>
 
       {tab === 'overview' && <Overview {...props} />}
-      {tab === 'cutting' && <Cutting {...props} />}
-      {tab === 'distribution' && <Distribution {...props} />}
-      {tab === 'stitching' && <Stitching {...props} />}
-      {tab === 'qc' && <Quality {...props} />}
-      {tab === 'finishing' && <Finishing {...props} />}
-      {tab === 'delivery' && <Delivery {...props} />}
+      {tab === 'cutting' && <ScopeLayout detail={data}>{(scoped) => <Cutting {...props} detail={scoped} />}</ScopeLayout>}
+      {tab === 'distribution' && <ScopeLayout detail={data}>{(scoped) => <Distribution {...props} detail={scoped} />}</ScopeLayout>}
+      {tab === 'stitching' && <ScopeLayout detail={data}>{(scoped) => <Stitching {...props} detail={scoped} />}</ScopeLayout>}
+      {tab === 'qc' && <ScopeLayout detail={data}>{(scoped) => <Quality {...props} detail={scoped} />}</ScopeLayout>}
+      {tab === 'finishing' && <ScopeLayout detail={data}>{(scoped) => <Finishing {...props} detail={scoped} />}</ScopeLayout>}
+      {tab === 'delivery' && <ScopeLayout detail={data}>{(scoped) => <Delivery {...props} detail={scoped} />}</ScopeLayout>}
       {tab === 'financials' && can('finance.view') && <Financials {...props} />}
       {tab === 'activity' && <Activity {...props} />}
 

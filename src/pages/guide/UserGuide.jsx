@@ -49,7 +49,7 @@ export const GUIDE_SECTIONS = [
       { p: 'New order is a five-step wizard:' },
       { steps: [
         'Customer & dates: pick the customer, order date, production start and target (delivery) date. Dates are shown as DD/MM/YYYY.',
-        'Garments & sizes: add each garment type from Setup. Choose a style and colour (only the ones set up for that garment), enter quantities by size, and add a custom size if needed. Every style and colour combination has its own price, so add a separate line for each variant. A photo of the garment helps the team pick the right one. A grand total of pieces appears at the bottom.',
+        'Garments & sizes: add each garment type from Setup. Choose a style and colour (only the ones set up for that garment), enter quantities by size, and add a custom size if needed. Every style and colour combination has its own price, so add a separate line for each variant. For a garment made to individual measurements, press Add custom measurement under the sizes: enter the person\'s name or reference and fill in the measurement fields set up for that garment. Add one entry for each person. Each entry counts as one piece and is produced separately from the standard sizes, and the order total adds both. A photo of the garment helps the team pick the right one. A grand total of pieces appears at the bottom.',
         'Fabric: for each garment, add the fabric, the default amount needed per piece, and any size-specific amounts (for example XL uses more). Add a note for each fabric that says where it is used, such as collar, sleeves or lining. The screen shows the estimated requirement and warns when stock is short.',
         'Pricing & payment: set the price for each garment line, add a discount, and add any number of extra charges with the + Add Charge button. Each charge needs an amount and a note that says what it is for, such as custom buttons, special finishing or design work. Record an advance if the customer has paid. For UPI, a QR code opens with the amount filled in. For bank transfer, the configured bank details are shown. Confirming an advance produces a receipt.',
         'Review: a summary of the customer, garments, fabric, prices, charges, discount, advance and total. Check it and create the order (ORD-number).',
@@ -76,6 +76,7 @@ export const GUIDE_SECTIONS = [
     title: 'Cutting',
     screen: 'Orders → an order → Cutting',
     blocks: [
+      { p: 'On Cutting, Distribution, Stitching, QC, Finishing and Delivery the left panel has two parts. Garment types lists standard-size garments (All, then one row per type). Custom measurements lists garments made to individual measurements (All, then one row per type, with the number of pieces). Each part is its own production line: choose a row and the whole tab shows, and works on, only those garments. Cutting, distribution, stitching, QC and delivery of custom pieces are recorded separately from the standard sizes. Every custom piece appears under the person\'s name, and the cutting and job-work challans print each person\'s measurements, so the cutting master and the contractor need no other screen.' },
       { ul: [
         'Issue fabric from stock to the order before cutting. The amount issued must cover the estimated requirement.',
         'Mark cutting complete: this is blocked until the issued fabric covers the requirement. The message says how much is short. Customer-supplied fabric must be received first.',
@@ -255,6 +256,7 @@ export const GUIDE_SECTIONS = [
         'Documents & numbering: the next number for orders, challans, receipts and vouchers.',
         'Garment types: each garment with its code, default size chart, styles (for example Round neck, Polo), colours (for example White, Sky blue), default fabric needed per piece for each fabric, and a default photo. Each style can also have its own optional image. Wherever a garment appears on an order (Overview, Cutting, Distribution, Stitching, QC, Delivery, Finishing) a small thumbnail is shown: the style image if it has one, otherwise the garment photo, otherwise a plain placeholder. Click a thumbnail to see it larger.',
         'Payments & UPI: the UPI ID and payee name used for QR codes, and the bank account details (account name, bank, account number, IFSC, branch) shown for bank transfers, plus any payment instructions.',
+        'Custom measurements: inside a garment type, list the measurement fields for that garment (for example Chest, Waist, Shoulder for a shirt). You can rename, reorder and remove them. Orders only offer the fields set up for the garment being ordered.',
         'Size charts: the sizes used for each garment.',
         'Payment methods: the methods offered when recording payments (turn them on or off).',
         'Users & permissions: activate people, choose their role, and set what each role can do.',

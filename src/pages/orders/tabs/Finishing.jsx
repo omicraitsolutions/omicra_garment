@@ -7,7 +7,7 @@ import { rpc } from '../../../lib/api';
 import { useAuth } from '../../../lib/auth';
 import { dateTime, lotLabel, qty, toNumber } from '../../../lib/format';
 import { useAction } from '../../../lib/hooks';
-import { allLots, GarmentTypeSplit, LotTitle } from './common';
+import { allLots, LotTitle } from './common';
 
 const round3 = (x) => Math.round(x * 1000) / 1000;
 
@@ -84,7 +84,7 @@ export default function Finishing({ detail, refresh }) {
   return (
     <div className="space-y-4">
       <Alert tone="info">Finishing &amp; packaging is one step. Record the actual fabric used for each garment; remaining business fabric returns to stock. Variance = actual used − estimated.</Alert>
-      <GarmentTypeSplit lots={lots}>{(shownLots) => shownLots.map((l) => {
+      {lots.map((l) => {
         const pendingRec = l.fabric_status.filter((f) => !f.reconciliation_id).length;
         return (
           <Card key={l.lot_id} padded={false}
@@ -115,7 +115,7 @@ export default function Finishing({ detail, refresh }) {
             )}
           </Card>
         );
-      })}</GarmentTypeSplit>
+      })}
       <ReconcileModal open={Boolean(edit)} onClose={() => setEdit(null)} lot={edit?.lot} fabric={edit?.fabric} onDone={refresh} />
       <ConfirmDialog open={Boolean(closeLot)} onClose={() => setCloseLot(null)} title={`Close finishing — ${closeLot ? lotLabel(closeLot) : ''}`} confirmLabel="Close"
         onConfirm={async () => { await rpc('set_lot_finishing', { p_lot_id: closeLot.lot_id, p_completed: true }); toast.success('Finishing & packaging closed'); refresh(); }}>

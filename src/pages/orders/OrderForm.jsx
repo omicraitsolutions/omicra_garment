@@ -20,7 +20,7 @@ let keySeq = 0;
 const k = () => `k${(keySeq += 1)}`;
 
 async function loadMasters() {
-  const [customers, garmentTypes, charts, sizes, links, fabrics, styles, colours, fabricDefaults] = await Promise.all([
+  const [customers, garmentTypes, charts, sizes, links, fabrics, styles, colours, fabricDefaults, measures] = await Promise.all([
     list('customers', (q) => q.eq('is_active', true).order('name')),
     list('garment_types', (q) => q.eq('is_active', true).order('sort_order').order('name')),
     list('size_charts', (q) => q.eq('is_active', true).order('name')),
@@ -30,19 +30,20 @@ async function loadMasters() {
     list('garment_type_styles', (q) => q.eq('is_active', true).order('sort_order').order('name')),
     list('garment_type_colours', (q) => q.eq('is_active', true).order('sort_order').order('name')),
     list('garment_type_fabric_defaults'),
+    list('garment_type_measurements', (q) => q.eq('is_active', true).order('sort_order')).catch(() => []),
   ]);
   const chartSizes = {};
   sizes.forEach((s) => { (chartSizes[s.size_chart_id] ||= []).push(s.label); });
-  return { customers, garmentTypes, charts, chartSizes, links, fabrics, styles, colours, fabricDefaults };
+  return { customers, garmentTypes, charts, chartSizes, links, fabrics, styles, colours, fabricDefaults, measures };
 }
 
 function emptyGarment() {
-  return { key: k(), garment_type_id: '', style: '', colour: '', size_chart_id: '', description: '', unit_price: '', sizes: [], fabrics: [] };
+  return { key: k(), garment_type_id: '', style: '', colour: '', size_chart_id: '', description: '', unit_price: '', sizes: [], cm: [], fabrics: [] };
 }
 
 /* Builds the edit form. get_order_detail has no style/colour per garment, so those come from
    order_garments (lines, matched by order_garment id) and charges from order_charges. */
-function fromDetail(detail, { charges: chargeRows = [], lines = [] }) {
+function fromDetail(detail, { charges: chargeRows = [], lines = [], custom = [] }) {
   const o = detail.order;
   const lineById = Object.fromEntries(lines.map((l) => [l.id, l]));
   const charges = chargeRows.length
@@ -59,7 +60,9 @@ function fromDetail(detail, { charges: chargeRows = [], lines = [] }) {
     discount_amount: detail.financials?.discount_amount ?? '',
     charges,
     garments: detail.garments.map((g) => {
-      const lot = g.lots.find((l) => l.lot_no === 1);
+      // standard sizes live in the standard lot; custom pieces are a separate lot and are read from custom
+      const lot = g.lots.find((l) => l.lot_kind !== 'custom' && l.lot_no === 1);
+      const priceLot = lot || g.lots[0];
       return {
         key: k(),
         garment_type_id: g.garment_type_id,
@@ -67,8 +70,12 @@ function fromDetail(detail, { charges: chargeRows = [], lines = [] }) {
         colour: lineById[g.id]?.colour || '',
         size_chart_id: g.size_chart_id || '',
         description: g.description || '',
-        unit_price: lot?.unit_price ?? '',
-        sizes: (lot?.sizes || []).map((s) => ({ label: s.size_label, quantity: String(s.ordered) })),
+        unit_price: priceLot?.unit_price ?? '',
+        sizes: (lot?.sizes || []).filter((s) => s.size_label !== CUSTOM_FIT).map((s) => ({ label: s.size_label, quantity: String(s.ordered) })),
+        cm: custom.filter((c) => c.order_garment_id === g.id).sort((a, b) => a.sort_order - b.sort_order).map((c) => ({
+          key: k(), name: c.person_name, notes: c.notes || '',
+          values: Object.fromEntries((c.measurements || []).map((x) => [x.label, x.value ?? ''])),
+        })),
         fabrics: g.fabrics.map((f) => ({
           key: k(), fabric_id: f.fabric_id, ownership: f.ownership, default_consumption: String(f.default_consumption ?? ''),
           notes: f.notes || '', consumptions: Object.fromEntries(f.consumptions.map((c) => [c.size_label, String(c.consumption)])),
@@ -78,8 +85,11 @@ function fromDetail(detail, { charges: chargeRows = [], lines = [] }) {
   };
 }
 
-const garmentTotal = (g) => g.sizes.reduce((s, x) => s + toNumber(x.quantity), 0);
-const fabricEstimate = (g, f) => g.sizes.reduce((s, x) => {
+/* Individually measured pieces are produced as their own lot. Here they only add to the line total and the fabric estimate. */
+const CUSTOM_FIT = 'Custom fit'; // label used by the first version; stripped when an older order is opened
+const effSizes = (g) => (g.cm?.length ? [...g.sizes, { label: 'Custom measurements', quantity: String(g.cm.length) }] : g.sizes);
+const garmentTotal = (g) => effSizes(g).reduce((s, x) => s + toNumber(x.quantity), 0);
+const fabricEstimate = (g, f) => effSizes(g).reduce((s, x) => {
   const c = f.consumptions[x.label];
   return s + toNumber(x.quantity) * toNumber(c === undefined || c === '' ? f.default_consumption : c);
 }, 0);
@@ -114,7 +124,7 @@ function StepNav({ steps, step, setStep, canGo }) {
   );
 }
 
-function SizesEditor({ garment, chartSizes, onChange, disabled }) {
+function SizesEditor({ garment, chartSizes, measureLabels = [], onChange, disabled }) {
   const [custom, setCustom] = useState('');
   const labels = garment.sizes.map((s) => s.label);
   const setQty = (label, v) => onChange({ ...garment, sizes: garment.sizes.map((s) => (s.label === label ? { ...s, quantity: v } : s)) });
@@ -148,7 +158,52 @@ function SizesEditor({ garment, chartSizes, onChange, disabled }) {
           {chartSizes.length === 0 && <span className="text-xs text-slate-500">No size chart selected — add sizes manually.</span>}
         </div>
       )}
-      <p className="mt-2 text-sm text-slate-600">Total: <span className="font-semibold text-slate-900 num">{qty(garmentTotal(garment))}</span> pcs</p>
+      <CustomMeasurements garment={garment} labels={measureLabels} onChange={onChange} disabled={disabled} />
+      <p className="mt-2 text-sm text-slate-600">
+        {garment.cm.length > 0 && <>Standard sizes: <span className="num">{qty(garment.sizes.reduce((s, x) => s + toNumber(x.quantity), 0))}</span> · Custom measurements: <span className="num">{qty(garment.cm.length)}</span> · </>}
+        Total: <span className="font-semibold text-slate-900 num">{qty(garmentTotal(garment))}</span> pcs
+      </p>
+    </div>
+  );
+}
+
+/* One entry per individually measured garment: a name or reference plus the fields set up for this garment type. */
+function CustomMeasurements({ garment, labels, onChange, disabled }) {
+  const entries = garment.cm || [];
+  const setEntry = (key, patch) => onChange({ ...garment, cm: entries.map((e) => (e.key === key ? { ...e, ...patch } : e)) });
+  const add = () => onChange({ ...garment, cm: [...entries, { key: k(), name: '', notes: '', values: {} }] });
+  const remove = (key) => onChange({ ...garment, cm: entries.filter((e) => e.key !== key) });
+  if (disabled && !entries.length) return null;
+  return (
+    <div className="mt-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[13px] font-medium text-slate-700">Custom measurements {entries.length > 0 && <span className="text-slate-400">({entries.length} pcs)</span>}</p>
+        {!disabled && <Button size="sm" icon={LuPlus} disabled={labels.length === 0} onClick={add}>Add custom measurement</Button>}
+      </div>
+      {labels.length === 0 && !disabled && (
+        <p className="mt-1 text-xs text-slate-500">No measurement fields are set up for this garment. Add them in Setup &gt; Garment types.</p>
+      )}
+      <div className="mt-2 space-y-2.5">
+        {entries.map((e, i) => (
+          <div key={e.key} className="rounded-md border border-line bg-surface/40 p-3">
+            <div className="mb-2 flex items-end gap-2">
+              <Field label={`Person ${i + 1}`} className="flex-1" required>
+                <Input value={e.name} onChange={(ev) => setEntry(e.key, { name: ev.target.value })} placeholder="Name or reference, e.g. Ravi (Customer)" disabled={disabled} />
+              </Field>
+              {!disabled && <Button size="sm" variant="ghost" icon={LuTrash2} onClick={() => remove(e.key)} aria-label={`Remove custom measurement ${i + 1}`} title="Remove" />}
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+              {labels.map((l) => (
+                <label key={l} className="block text-xs text-slate-600">
+                  <span className="mb-0.5 block font-medium">{l}</span>
+                  <Input value={e.values[l] ?? ''} inputMode="decimal" disabled={disabled} aria-label={`${l} for ${e.name || `person ${i + 1}`}`}
+                    onChange={(ev) => setEntry(e.key, { values: { ...e.values, [l]: ev.target.value } })} />
+                </label>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -165,7 +220,8 @@ export default function OrderForm({ orderId }) {
   const extra = useLoad(async () => (orderId ? {
     charges: await list('order_charges', (q) => q.eq('order_id', orderId).order('created_at')),
     lines: await list('order_garments', (q) => q.eq('order_id', orderId).order('sort_order'), 'id, style, colour'),
-  } : { charges: [], lines: [] }), [orderId]);
+    custom: await list('order_custom_measurements', (q) => q.eq('order_id', orderId)).catch(() => []),
+  } : { charges: [], lines: [], custom: [] }), [orderId]);
   const methods = usePaymentMethods();
 
   const [form, setForm] = useState(null);
@@ -250,6 +306,7 @@ export default function OrderForm({ orderId }) {
   const setCharge = (key, patch) => setF({ charges: form.charges.map((c) => (c.key === key ? { ...c, ...patch } : c)) });
   const gtName = (id) => m.garmentTypes.find((g) => g.id === id)?.name || 'Garment';
   const gtOf = (id) => m.garmentTypes.find((g) => g.id === id);
+  const measuresFor = (gtId) => m.measures.filter((x) => x.garment_type_id === gtId).map((x) => x.label);
   const stylesFor = (gtId) => m.styles.filter((s) => s.garment_type_id === gtId);
   const coloursFor = (gtId) => m.colours.filter((c) => c.garment_type_id === gtId);
   const chartsFor = (gtId) => {
@@ -265,7 +322,7 @@ export default function OrderForm({ orderId }) {
   const chooseType = (g, gtId) => {
     const gt = m.garmentTypes.find((x) => x.id === gtId);
     const chart = gt?.default_size_chart_id || chartsFor(gtId)[0]?.id || '';
-    const next = applyChart({ ...g, garment_type_id: gtId, style: '', colour: '' }, chart);
+    const next = applyChart({ ...g, garment_type_id: gtId, style: '', colour: '', cm: g.garment_type_id === gtId ? g.cm : [] }, chart);
     const defaults = m.fabricDefaults.filter((d) => d.garment_type_id === gtId);
     // pre-fill the fabric the garment normally uses, only when none has been chosen yet
     if (!g.fabrics.length && defaults.length) {
@@ -293,6 +350,7 @@ export default function OrderForm({ orderId }) {
       if (!form.garments.length) e.push('Add at least one garment.');
       form.garments.forEach((g, idx) => {
         if (!g.garment_type_id) e.push(`Garment ${idx + 1}: choose a garment type.`);
+        if (g.cm.some((c) => !c.name.trim())) e.push(`${gtName(g.garment_type_id)}: enter a name or reference for every custom measurement.`);
         if (garmentTotal(g) <= 0) e.push(`${gtName(g.garment_type_id)}: enter at least one size quantity.`);
         if (g.sizes.some((s) => toNumber(s.quantity) < 0 || !Number.isInteger(toNumber(s.quantity)))) e.push(`${gtName(g.garment_type_id)}: quantities must be whole numbers.`);
       });
@@ -345,6 +403,10 @@ export default function OrderForm({ orderId }) {
         description: g.description,
         unit_price: showPricing ? toNumber(g.unit_price) : 0,
         sizes: g.sizes.filter((s) => toNumber(s.quantity) > 0).map((s) => ({ label: s.label, quantity: toNumber(s.quantity) })),
+        custom_measurements: g.cm.map((c) => ({
+          name: c.name.trim(), notes: c.notes || null,
+          values: measuresFor(g.garment_type_id).map((l) => ({ label: l, value: (c.values[l] ?? '').toString().trim() })),
+        })),
         fabrics: g.fabrics.map((f) => ({
           fabric_id: f.fabric_id, ownership: f.ownership, default_consumption: toNumber(f.default_consumption), notes: f.notes,
           consumptions: Object.entries(f.consumptions).filter(([, v]) => v !== '' && v !== undefined).map(([size_label, c]) => ({ size_label, consumption: toNumber(c) })),
@@ -456,7 +518,7 @@ export default function OrderForm({ orderId }) {
                 {g.garment_type_id && (
                   <div className="mt-4">
                     <p className="mb-2 text-[13px] font-medium text-slate-700">Size-wise quantities</p>
-                    <SizesEditor garment={g} chartSizes={m.chartSizes[g.size_chart_id] || []} onChange={(x) => setGarment(g.key, x)} disabled={lockGarments} />
+                    <SizesEditor garment={g} chartSizes={m.chartSizes[g.size_chart_id] || []} measureLabels={measuresFor(g.garment_type_id)} onChange={(x) => setGarment(g.key, x)} disabled={lockGarments} />
                   </div>
                 )}
               </Card>
@@ -708,7 +770,7 @@ export default function OrderForm({ orderId }) {
                         </div>
                       </td>
                       <td className="px-4 py-2 text-slate-600">{[g.style, g.colour].filter(Boolean).join(' · ') || '—'}</td>
-                      <td className="px-4 py-2 text-slate-600">{g.sizes.filter((s) => toNumber(s.quantity) > 0).map((s) => `${s.label}×${s.quantity}`).join(', ') || '—'}</td>
+                      <td className="px-4 py-2 text-slate-600">{effSizes(g).filter((s) => toNumber(s.quantity) > 0).map((s) => `${s.label}×${s.quantity}`).join(', ') || '—'}</td>
                       <td className="px-4 py-2 text-right num">{qty(garmentTotal(g))}</td>
                       {showPricing && <td className="px-4 py-2 text-right num">{money(toNumber(g.unit_price))}</td>}
                       {showPricing && <td className="px-4 py-2 text-right num font-medium">{money(garmentTotal(g) * toNumber(g.unit_price))}</td>}

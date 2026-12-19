@@ -12,7 +12,7 @@ import { contractorMessages } from '../../../lib/whatsapp';
 import { date, lotLabel, money, newClientRef, qty, today, toNumber } from '../../../lib/format';
 import { useAction } from '../../../lib/hooks';
 import { Link } from '../../../lib/router';
-import { allLots, GarmentTypeSplit, contactPhone, daysToDeadline, garmentLabel, isWorkable, LotTitle, PdfButtons, useContractorContacts } from './common';
+import { allLots, contactPhone, daysToDeadline, garmentLabel, isWorkable, LotTitle, PdfButtons, useContractorContacts } from './common';
 import { AllocateDrawer, ReceiveDrawer } from './drawers';
 
 function DistributeDrawer({ open, onClose, lot, detail, onDone }) {
@@ -168,7 +168,7 @@ export default function Distribution({ detail, refresh }) {
           {qty(withContractors)} pieces are still with contractors. Follow up with them on the work received so far.
         </Alert>
       )}
-      <GarmentTypeSplit lots={lots}>{(shownLots) => shownLots.map((l) => {
+      {lots.map((l) => {
         const dists = detail.distributions.filter((d) => d.lot_id === l.lot_id);
         return (
           <Card key={l.lot_id} padded={false} title={<LotTitle lot={l} />}
@@ -247,7 +247,7 @@ export default function Distribution({ detail, refresh }) {
             )}
           </Card>
         );
-      })}</GarmentTypeSplit>
+      })}
       <DistributeDrawer open={Boolean(distLot)} onClose={() => setDistLot(null)} lot={distLot} detail={detail} onDone={refresh} />
       <AllocateDrawer open={allocOpen} onClose={() => setAllocOpen(false)} detail={detail} onDone={refresh} />
       <ReceiveDrawer open={Boolean(receive)} onClose={() => setReceive(null)} dist={receive} detail={detail} onDone={refresh} />

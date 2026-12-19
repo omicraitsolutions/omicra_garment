@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { LuCopy, LuPencil, LuPlus, LuTrash2, LuUpload } from 'react-icons/lu';
+import { LuArrowDown, LuArrowUp, LuCopy, LuPencil, LuPlus, LuTrash2, LuUpload } from 'react-icons/lu';
 import { clearPaymentMethodsCache } from '../../components/forms';
 import {
   Alert, Badge, Button, Card, Checkbox, ConfirmDialog, DataTable, ErrorState, Field, IconButton, Input, Modal, NumberInput, PageHeader,
@@ -266,10 +266,50 @@ function NameList({ label, items, onChange, placeholder, hint }) {
   );
 }
 
+/** Ordered, editable list of measurement labels (rename, reorder, remove, add). */
+function MeasurementList({ items, onChange }) {
+  const [text, setText] = useState('');
+  const add = () => {
+    const v = text.trim();
+    setText('');
+    if (!v || items.some((x) => x.toLowerCase() === v.toLowerCase())) return;
+    onChange([...items, v]);
+  };
+  const move = (i, d) => {
+    const j = i + d;
+    if (j < 0 || j >= items.length) return;
+    const next = [...items];
+    [next[i], next[j]] = [next[j], next[i]];
+    onChange(next);
+  };
+  return (
+    <div>
+      <p className="mb-1 text-[13px] font-medium text-slate-700">Custom measurements</p>
+      <p className="mb-2 text-xs text-slate-500">The fields filled in for each individually measured garment of this type, in this order. Examples: Chest, Waist, Shoulder, Sleeve length.</p>
+      {items.length === 0 && <p className="mb-2 text-xs text-slate-400">None yet. Custom measurements cannot be added to orders for this garment until you add fields.</p>}
+      <ul className="space-y-1.5">
+        {items.map((x, i) => (
+          <li key={i} className="flex items-center gap-1.5">
+            <Input value={x} aria-label={`Measurement ${i + 1}`} className="max-w-xs"
+              onChange={(e) => onChange(items.map((y, j) => (j === i ? e.target.value : y)))} />
+            <IconButton icon={LuArrowUp} label="Move up" disabled={i === 0} onClick={() => move(i, -1)} />
+            <IconButton icon={LuArrowDown} label="Move down" disabled={i === items.length - 1} onClick={() => move(i, 1)} />
+            <IconButton icon={LuTrash2} label={`Remove ${x}`} onClick={() => onChange(items.filter((_, j) => j !== i))} />
+          </li>
+        ))}
+      </ul>
+      <form className="mt-2 flex gap-2" onSubmit={(e) => { e.preventDefault(); add(); }}>
+        <Input value={text} onChange={(e) => setText(e.target.value)} placeholder="e.g. Chest" className="max-w-xs" />
+        <Button type="submit" icon={LuPlus}>Add field</Button>
+      </form>
+    </div>
+  );
+}
+
 function GarmentTypes() {
   const toast = useToast();
   const { data, error, loading, reload } = useLoad(async () => {
-    const [types, charts, links, styles, colours, fdefs, fabrics] = await Promise.all([
+    const [types, charts, links, styles, colours, fdefs, fabrics, measures] = await Promise.all([
       list('garment_types', (q) => q.order('sort_order').order('name')),
       list('size_charts', (q) => q.order('name')),
       list('garment_type_size_charts'),
@@ -277,8 +317,9 @@ function GarmentTypes() {
       list('garment_type_colours', (q) => q.eq('is_active', true).order('sort_order').order('name')),
       list('garment_type_fabric_defaults'),
       list('fabrics', (q) => q.eq('is_active', true).order('name')),
+      list('garment_type_measurements', (q) => q.eq('is_active', true).order('sort_order')).catch(() => []),
     ]);
-    return { types, charts, links, styles, colours, fdefs, fabrics };
+    return { types, charts, links, styles, colours, fdefs, fabrics, measures };
   }, []);
   const [edit, setEdit] = useState(null);
   const [busy, run] = useAction();
@@ -295,10 +336,11 @@ function GarmentTypes() {
     photo_path: t.photo_path || null,
     styles: data.styles.filter((s) => s.garment_type_id === t.id).map((s) => ({ name: s.name, image_path: s.image_path || null })),
     colours: data.colours.filter((c) => c.garment_type_id === t.id).map((c) => c.name),
+    measurements: data.measures.filter((m) => m.garment_type_id === t.id).map((m) => m.label),
     fabric_defaults: data.fdefs.filter((d) => d.garment_type_id === t.id).map((d) => ({ fabric_id: d.fabric_id, default_consumption: String(d.default_consumption ?? ''), notes: d.notes || '' })),
   } : {
     name: '', code: '', description: '', default_size_chart_id: '', size_chart_ids: [], is_active: true, sort_order: 0,
-    photo_path: null, styles: [], colours: [], fabric_defaults: [],
+    photo_path: null, styles: [], colours: [], measurements: [], fabric_defaults: [],
   });
   const setFD = (i, patch) => setEdit({ ...edit, fabric_defaults: edit.fabric_defaults.map((d, j) => (j === i ? { ...d, ...patch } : d)) });
 
@@ -315,7 +357,7 @@ function GarmentTypes() {
     try {
       const fabricIds = edit.fabric_defaults.filter((d) => d.fabric_id).map((d) => d.fabric_id);
       if (new Set(fabricIds).size !== fabricIds.length) throw new Error('The same fabric is listed twice. Remove the duplicate row.');
-      await rpc('save_garment_type', { p: {
+      const saved = await rpc('save_garment_type', { p: {
         ...edit,
         photo_path: edit.photo_path || null,
         styles: edit.styles,
@@ -324,6 +366,9 @@ function GarmentTypes() {
           .filter((d) => d.fabric_id)
           .map((d) => ({ fabric_id: d.fabric_id, default_consumption: Number(d.default_consumption || 0), notes: d.notes || null })),
       } });
+      const labels = edit.measurements.map((x) => x.trim()).filter(Boolean);
+      if (new Set(labels.map((x) => x.toLowerCase())).size !== labels.length) throw new Error('A measurement field is listed twice. Remove the duplicate.');
+      await rpc('save_garment_measurements', { p_garment_type_id: saved.id, p_labels: labels });
       toast.success('Garment type saved'); setEdit(null); reload({ silent: true });
     } catch (e) { toast.error(e); }
   });
@@ -380,6 +425,9 @@ function GarmentTypes() {
             <div className="sm:col-span-2">
               <NameList label="Colours" items={edit.colours} onChange={(colours) => setEdit({ ...edit, colours })} placeholder="e.g. White, Sky blue, Navy"
                 hint="Choices for the Colour field when an order is created." />
+            </div>
+            <div className="sm:col-span-2">
+              <MeasurementList items={edit.measurements} onChange={(measurements) => setEdit({ ...edit, measurements })} />
             </div>
             <div className="sm:col-span-2">
               <p className="mb-1 text-[13px] font-medium text-slate-700">Default required fabric</p>
